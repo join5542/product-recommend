@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>选物 · 对话式商品推荐</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%231b1a18%22/><text x=%2250%22 y=%2268%22 font-size=%2254%22 text-anchor=%22middle%22 fill=%22%23fff%22 font-family=%22sans-serif%22>选</text></svg>" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">选</div>
+        <div class="brand-text">
+          <h1>选物</h1>
+          <p>用一句话，找到值得买的东西</p>
+        </div>
+      </div>
+      <div class="status" id="aiStatus" title="AI 服务状态">
+        <span class="dot"></span>
+        <span id="statusText">连接中…</span>
+      </div>
+    </header>
+
+    <main class="chat" id="chat" aria-live="polite">
+      <section class="hero" id="hero">
+        <h2>说说你想买什么</h2>
+        <p>告诉我预算、用途和偏好，我会从商品库里挑出合适的几款，说明推荐理由，并给出第三方电商购买入口。</p>
+        <div class="chips" id="heroChips"></div>
+        <p class="hero-note">本站不参与交易，价格与库存以跳转页面为准。</p>
+      </section>
+    </main>
+
+    <footer class="composer">
+      <form id="composerForm" class="composer-form">
+        <textarea id="input" rows="1" maxlength="200" placeholder="例如：500 元以内、通勤用的降噪耳机"></textarea>
+        <button type="submit" id="sendBtn" aria-label="发送">发送</button>
+      </form>
+      <p class="composer-hint">按 Enter 发送，Shift + Enter 换行 · 推荐结果仅供参考</p>
+    </footer>
+  </div>
+
+  <div class="modal" id="modal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-icon">↗</div>
+      <h3 id="modalTitle">即将跳转到第三方电商</h3>
+      <dl class="modal-meta">
+        <div><dt>目标平台</dt><dd id="modalPlatform">—</dd></div>
+        <div><dt>目标域名</dt><dd id="modalDomain">—</dd></div>
+      </dl>
+      <p class="modal-warning">价格、库存与售后由第三方平台提供，请以跳转后的页面为准。</p>
+      <p class="modal-ad" id="modalAd" hidden>该链接含推广分成，不影响推荐排序。</p>
+      <div class="modal-actions">
+        <button type="button" class="ghost" data-close>取消</button>
+        <button type="button" class="primary" id="modalGo">继续前往</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
