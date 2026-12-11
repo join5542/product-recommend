@@ -1,14 +1,16 @@
-const sessionId = (() => {
-  const key = 'xuanwu-session';
-  let id = localStorage.getItem(key);
-  if (!id) {
-    id = crypto.randomUUID
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    localStorage.setItem(key, id);
-  }
-  return id;
-})();
+const SESSION_KEY = 'xuanwu-session';
+
+function newSessionId() {
+  return crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+let sessionId = localStorage.getItem(SESSION_KEY);
+if (!sessionId) {
+  sessionId = newSessionId();
+  localStorage.setItem(SESSION_KEY, sessionId);
+}
 
 const chat = document.getElementById('chat');
 const hero = document.getElementById('hero');
@@ -23,6 +25,21 @@ const modalPlatform = document.getElementById('modalPlatform');
 const modalDomain = document.getElementById('modalDomain');
 const modalAd = document.getElementById('modalAd');
 const toast = document.getElementById('toast');
+const tabs = document.getElementById('tabs');
+const views = {
+  chat: document.getElementById('view-chat'),
+  favorites: document.getElementById('view-favorites'),
+  history: document.getElementById('view-history'),
+  compare: document.getElementById('view-compare'),
+};
+
+const favoritesList = document.getElementById('favoritesList');
+const favoritesMeta = document.getElementById('favoritesMeta');
+const compareSelectedBtn = document.getElementById('compareSelectedBtn');
+const historyList = document.getElementById('historyList');
+const historyMeta = document.getElementById('historyMeta');
+const compareList = document.getElementById('compareList');
+const compareMeta = document.getElementById('compareMeta');
 
 const EXAMPLES = [
   '500 元以内、通勤用的降噪耳机',
@@ -50,12 +67,28 @@ const LOADING_STAGES = [
 let busy = false;
 let pendingLink = null;
 let toastTimer = null;
+let favorites = [];
+let selectedFavoriteIds = new Set();
+let historyItems = [];
+let comparisons = [];
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text != null) node.textContent = text;
   return node;
+}
+
+async function api(path, options = {}) {
+  const init = { ...options, headers: { ...(options.headers || {}) } };
+  if (init.body && typeof init.body !== 'string') {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(init.body);
+  }
+  const res = await fetch(path, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || '请求失败，请稍后重试');
+  return data;
 }
 
 function autoGrow() {
@@ -67,10 +100,6 @@ function scrollToNode(node, offset = 84) {
   if (!node) return;
   const top = node.getBoundingClientRect().top - chat.getBoundingClientRect().top + chat.scrollTop - offset;
   chat.scrollTo({ top: Math.max(top, 0), behavior: 'smooth' });
-}
-
-function scrollBottom() {
-  chat.scrollTo({ top: chat.scrollHeight, behavior: 'smooth' });
 }
 
 function hideHero() {
@@ -85,6 +114,33 @@ function showToast(message) {
     toast.hidden = true;
   }, 2400);
 }
+
+function formatTime(ts) {
+  return new Date(ts).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/* ---------- 导航 ---------- */
+
+function switchView(name) {
+  Object.entries(views).forEach(([key, node]) => {
+    node.hidden = key !== name;
+    node.classList.toggle('active', key === name);
+  });
+  tabs.querySelectorAll('.tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.view === name);
+  });
+  if (name === 'favorites') loadFavorites();
+  if (name === 'history') loadHistory();
+  if (name === 'compare') loadComparisons();
+  if (name === 'chat') setTimeout(() => chat.scrollTo({ top: chat.scrollHeight }), 0);
+}
+
+/* ---------- 对话 ---------- */
 
 function appendUser(text) {
   const wrap = el('div', 'message user');
@@ -152,10 +208,9 @@ function bindFeedback(button, item, type, successText) {
   button.addEventListener('click', async () => {
     button.disabled = true;
     try {
-      await fetch('/api/feedback', {
+      await api('/api/feedback', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, productId: item.id, link: item.link, type }),
+        body: { sessionId, productId: item.id, link: item.link, type },
       });
       button.classList.add('active');
       showToast(successText);
@@ -164,6 +219,30 @@ function bindFeedback(button, item, type, successText) {
       showToast('反馈提交失败，请稍后再试');
     }
   });
+}
+
+async function toggleFavorite(button, item) {
+  const favorited = item.favorited;
+  button.disabled = true;
+  try {
+    if (favorited) {
+      await api(`/api/favorites/${item.id}`, { method: 'DELETE' });
+      item.favorited = false;
+      button.textContent = '收藏';
+      button.classList.remove('active');
+      showToast('已取消收藏');
+    } else {
+      await api('/api/favorites', { method: 'POST', body: { productId: item.id } });
+      item.favorited = true;
+      button.textContent = '已收藏';
+      button.classList.add('active');
+      showToast('已加入收藏清单');
+    }
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function buildCard(item) {
@@ -212,6 +291,10 @@ function buildCard(item) {
   buy.type = 'button';
   buy.addEventListener('click', () => openModal(item));
 
+  const fav = el('button', `btn mini${item.favorited ? ' active' : ''}`, item.favorited ? '已收藏' : '收藏');
+  fav.type = 'button';
+  fav.addEventListener('click', () => toggleFavorite(fav, item));
+
   const useful = el('button', 'btn mini', '有用');
   useful.type = 'button';
   bindFeedback(useful, item, 'useful', '已记录：这条推荐有帮助');
@@ -224,7 +307,7 @@ function buildCard(item) {
   broken.type = 'button';
   bindFeedback(broken, item, 'link_broken', '已上报链接问题，我们会尽快核实');
 
-  actions.append(buy, useful, useless, broken);
+  actions.append(buy, fav, useful, useless, broken);
   body.append(actions);
   card.append(body);
 
@@ -294,6 +377,23 @@ function renderResponse(data) {
         list.append(row);
       }
       bubble.append(list);
+
+      const save = el('button', 'btn', '保存这次对比');
+      save.type = 'button';
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        try {
+          await api('/api/comparisons', {
+            method: 'POST',
+            body: { productIds: data.items.map((i) => i.id) },
+          });
+          showToast('已保存到对比记录');
+        } catch (error) {
+          showToast(error.message);
+          save.disabled = false;
+        }
+      });
+      bubble.append(save);
     }
     content.append(bubble);
   } else if (data.type === 'results') {
@@ -332,13 +432,7 @@ async function send(rawText) {
   const loader = appendLoader();
 
   try {
-    const res = await fetch('/api/recommend', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId, message: text }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.message || '请求失败，请稍后重试');
+    const data = await api('/api/recommend', { method: 'POST', body: { sessionId, message: text } });
     loader.stop();
     renderResponse(data);
   } catch (error) {
@@ -352,6 +446,327 @@ async function send(rawText) {
     input.focus();
   }
 }
+
+function resetChat(showHero, notice) {
+  chat.replaceChildren(hero);
+  hero.hidden = !showHero;
+  if (notice) {
+    const { content } = createAssistantMessage();
+    content.append(textBubble(notice));
+  }
+}
+
+/* ---------- 收藏 ---------- */
+
+function renderEmpty(container, title, description, actionText, action) {
+  container.replaceChildren();
+  const empty = el('div', 'empty-state');
+  empty.append(el('h3', '', title), el('p', '', description));
+  if (actionText && action) {
+    const button = el('button', 'btn', actionText);
+    button.type = 'button';
+    button.addEventListener('click', action);
+    empty.append(button);
+  }
+  container.append(empty);
+}
+
+function renderFavoritesError(message) {
+  favoritesList.replaceChildren();
+  const box = el('div', 'empty-state');
+  box.append(el('h3', '', '收藏加载失败'), el('p', '', message));
+  const retry = el('button', 'btn', '重试');
+  retry.type = 'button';
+  retry.addEventListener('click', loadFavorites);
+  box.append(retry);
+  favoritesList.append(box);
+}
+
+async function loadFavorites() {
+  favoritesMeta.textContent = '加载中…';
+  favoritesList.replaceChildren(el('p', 'muted padded', '正在读取收藏…'));
+  try {
+    const data = await api('/api/favorites');
+    favorites = data.items || [];
+    selectedFavoriteIds = new Set([...selectedFavoriteIds].filter((id) => favorites.some((f) => f.product.id === id)));
+    renderFavorites();
+  } catch (error) {
+    favoritesMeta.textContent = '加载失败';
+    renderFavoritesError(error.message);
+  }
+}
+
+function renderFavorites() {
+  favoritesMeta.textContent = favorites.length
+    ? `${favorites.length} 件商品 · 勾选 2–3 件可生成对比`
+    : '暂时还没有收藏';
+
+  compareSelectedBtn.disabled = selectedFavoriteIds.size < 2 || selectedFavoriteIds.size > 3;
+
+  if (!favorites.length) {
+    renderEmpty(favoritesList, '还没有收藏', '在推荐结果里点「收藏」，之后可以在这里统一管理并生成对比。', '去推荐页看看', () => switchView('chat'));
+    return;
+  }
+
+  favoritesList.replaceChildren();
+  const list = el('div', 'fav-list');
+
+  for (const entry of favorites) {
+    const product = entry.product;
+    const row = el('article', 'fav-row');
+
+    const check = el('input');
+    check.type = 'checkbox';
+    check.className = 'fav-check';
+    check.checked = selectedFavoriteIds.has(product.id);
+    check.addEventListener('change', () => {
+      if (check.checked) {
+        if (selectedFavoriteIds.size >= 3) {
+          check.checked = false;
+          showToast('最多选择 3 件商品');
+          return;
+        }
+        selectedFavoriteIds.add(product.id);
+      } else {
+        selectedFavoriteIds.delete(product.id);
+      }
+      compareSelectedBtn.disabled = selectedFavoriteIds.size < 2 || selectedFavoriteIds.size > 3;
+      compareSelectedBtn.textContent = selectedFavoriteIds.size
+        ? `对比选中的 ${selectedFavoriteIds.size} 件商品`
+        : '对比选中的商品';
+    });
+
+    const glyph = el('div', `fav-glyph ${CAT_CLASS[product.category] || ''}`, GLYPH[product.category] || '物');
+
+    const main = el('div', 'fav-main');
+    main.append(el('h3', '', product.name));
+    const meta = el('div', 'fav-meta');
+    meta.append(
+      el('span', 'pill', product.platform),
+      el('span', 'price-sm', `¥${product.price}`),
+      el('span', 'muted', `收藏于 ${formatTime(entry.createdAt)}`),
+    );
+    main.append(meta);
+
+    const note = el('input', 'note-input');
+    note.placeholder = '添加备注，例如：送妈妈 / 等降价';
+    note.value = entry.note || '';
+    note.maxLength = 100;
+    note.addEventListener('change', async () => {
+      try {
+        await api(`/api/favorites/${product.id}`, { method: 'PATCH', body: { note: note.value.trim() } });
+        entry.note = note.value.trim();
+        showToast('备注已保存');
+      } catch (error) {
+        showToast(error.message);
+      }
+    });
+    main.append(note);
+
+    const actions = el('div', 'fav-actions');
+    const buy = el('button', 'btn mini', '去购买');
+    buy.type = 'button';
+    buy.addEventListener('click', () => openModal(product));
+
+    const remove = el('button', 'btn mini danger', '删除');
+    remove.type = 'button';
+    remove.addEventListener('click', async () => {
+      if (!window.confirm(`确定从收藏中删除「${product.name}」？`)) return;
+      try {
+        await api(`/api/favorites/${product.id}`, { method: 'DELETE' });
+        selectedFavoriteIds.delete(product.id);
+        favorites = favorites.filter((f) => f.product.id !== product.id);
+        renderFavorites();
+        showToast('已删除');
+      } catch (error) {
+        showToast(error.message);
+      }
+    });
+    actions.append(buy, remove);
+
+    row.append(check, glyph, main, actions);
+    list.append(row);
+  }
+
+  favoritesList.append(list);
+}
+
+/* ---------- 历史 ---------- */
+
+async function loadHistory() {
+  historyMeta.textContent = '加载中…';
+  historyList.replaceChildren(el('p', 'muted padded', '正在读取历史…'));
+  try {
+    const data = await api('/api/history');
+    historyItems = data.items || [];
+    renderHistory();
+  } catch (error) {
+    historyMeta.textContent = '加载失败';
+    historyList.replaceChildren();
+    const box = el('div', 'empty-state');
+    box.append(el('h3', '', '历史加载失败'), el('p', '', error.message));
+    const retry = el('button', 'btn', '重试');
+    retry.type = 'button';
+    retry.addEventListener('click', loadHistory);
+    box.append(retry);
+    historyList.append(box);
+  }
+}
+
+function renderHistory() {
+  historyMeta.textContent = historyItems.length
+    ? `共 ${historyItems.length} 条会话记录`
+    : '还没有历史会话';
+
+  if (!historyItems.length) {
+    renderEmpty(historyList, '还没有历史会话', '每次推荐都会自动保存到这里，方便回看和继续追问。', '开始第一次推荐', () => switchView('chat'));
+    return;
+  }
+
+  historyList.replaceChildren();
+  const list = el('div', 'history-list');
+
+  for (const item of historyItems) {
+    const row = el('article', 'history-row');
+    const main = el('div', 'history-main');
+    main.append(el('h3', '', item.title || '未命名会话'));
+    main.append(el('p', 'muted', `${item.messageCount} 条消息 · 更新于 ${formatTime(item.updatedAt)}`));
+
+    const actions = el('div', 'history-actions');
+
+    const resume = el('button', 'btn mini', '继续');
+    resume.type = 'button';
+    resume.addEventListener('click', () => {
+      sessionId = item.id;
+      localStorage.setItem(SESSION_KEY, sessionId);
+      switchView('chat');
+      resetChat(false, `已切换到「${item.title || '历史会话'}」，可以继续追问。`);
+    });
+
+    const view = el('button', 'btn mini', '查看');
+    view.type = 'button';
+    const detail = el('div', 'history-detail');
+    detail.hidden = true;
+    view.addEventListener('click', async () => {
+      if (!detail.hidden) {
+        detail.hidden = true;
+        view.textContent = '查看';
+        return;
+      }
+      detail.hidden = false;
+      view.textContent = '收起';
+      detail.replaceChildren(el('p', 'muted', '正在读取…'));
+      try {
+        const data = await api(`/api/history/${item.id}`);
+        detail.replaceChildren();
+        for (const message of data.messages || []) {
+          const line = el('div', `history-msg ${message.role}`);
+          line.append(el('span', 'who', message.role === 'user' ? '我' : '导购'));
+          line.append(el('span', '', message.content));
+          detail.append(line);
+        }
+        if (!(data.messages || []).length) detail.append(el('p', 'muted', '这条会话没有消息内容。'));
+      } catch (error) {
+        detail.replaceChildren(el('p', 'muted', error.message));
+      }
+    });
+
+    const remove = el('button', 'btn mini danger', '删除');
+    remove.type = 'button';
+    remove.addEventListener('click', async () => {
+      if (!window.confirm('确定删除这条历史会话？')) return;
+      try {
+        const data = await api(`/api/history/${item.id}`, { method: 'DELETE' });
+        historyItems = data.items || [];
+        renderHistory();
+        if (sessionId === item.id) {
+          sessionId = newSessionId();
+          localStorage.setItem(SESSION_KEY, sessionId);
+        }
+        showToast('已删除历史会话');
+      } catch (error) {
+        showToast(error.message);
+      }
+    });
+
+    actions.append(resume, view, remove);
+    row.append(main, actions);
+    row.append(detail);
+    list.append(row);
+  }
+
+  historyList.append(list);
+}
+
+/* ---------- 对比 ---------- */
+
+async function loadComparisons() {
+  compareMeta.textContent = '加载中…';
+  compareList.replaceChildren(el('p', 'muted padded', '正在读取对比记录…'));
+  try {
+    const data = await api('/api/comparisons');
+    comparisons = data.items || [];
+    renderComparisons();
+  } catch (error) {
+    compareMeta.textContent = '加载失败';
+    compareList.replaceChildren();
+    const box = el('div', 'empty-state');
+    box.append(el('h3', '', '对比记录加载失败'), el('p', '', error.message));
+    const retry = el('button', 'btn', '重试');
+    retry.type = 'button';
+    retry.addEventListener('click', loadComparisons);
+    box.append(retry);
+    compareList.append(box);
+  }
+}
+
+function renderComparisons() {
+  compareMeta.textContent = comparisons.length
+    ? `共 ${comparisons.length} 条对比记录`
+    : '还没有对比记录';
+
+  if (!comparisons.length) {
+    renderEmpty(compareList, '还没有对比记录', '在收藏页勾选 2–3 件商品，或把对话里的对比结果保存下来。', '去收藏页选商品', () => switchView('favorites'));
+    return;
+  }
+
+  compareList.replaceChildren();
+  for (const record of comparisons) {
+    const card = el('article', 'compare-card');
+    const head = el('div', 'compare-head');
+    head.append(el('span', 'muted', formatTime(record.createdAt)));
+
+    const remove = el('button', 'btn mini danger', '删除');
+    remove.type = 'button';
+    remove.addEventListener('click', async () => {
+      if (!window.confirm('确定删除这条对比记录？')) return;
+      try {
+        const data = await api(`/api/comparisons/${record.id}`, { method: 'DELETE' });
+        comparisons = data.items || [];
+        renderComparisons();
+        showToast('已删除对比记录');
+      } catch (error) {
+        showToast(error.message);
+      }
+    });
+    head.append(remove);
+    card.append(head);
+
+    const products = el('div', 'compare-products');
+    for (const product of record.products || []) {
+      const box = el('div', 'compare-product');
+      box.append(el('strong', '', product.name));
+      box.append(el('span', 'muted', `${product.platform} · ¥${product.price}`));
+      products.append(box);
+    }
+    card.append(products);
+
+    card.append(el('p', 'compare-conclusion', record.conclusion || '暂无对比结论'));
+    compareList.append(card);
+  }
+}
+
+/* ---------- 弹窗与事件 ---------- */
 
 function openModal(item) {
   pendingLink = item.link;
@@ -370,13 +785,17 @@ function closeModal() {
 }
 
 function bindEvents() {
+  tabs.addEventListener('click', (event) => {
+    const tab = event.target.closest('.tab');
+    if (tab) switchView(tab.dataset.view);
+  });
+
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     send(input.value);
   });
 
   input.addEventListener('input', autoGrow);
-
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -399,6 +818,38 @@ function bindEvents() {
     }
     closeModal();
   });
+
+  compareSelectedBtn.addEventListener('click', async () => {
+    if (selectedFavoriteIds.size < 2) {
+      showToast('至少选择 2 件商品');
+      return;
+    }
+    compareSelectedBtn.disabled = true;
+    const original = compareSelectedBtn.textContent;
+    compareSelectedBtn.textContent = '正在生成对比…';
+    try {
+      await api('/api/comparisons', { method: 'POST', body: { productIds: [...selectedFavoriteIds] } });
+      selectedFavoriteIds.clear();
+      compareSelectedBtn.textContent = '对比选中的商品';
+      switchView('compare');
+      showToast('对比已生成并保存');
+    } catch (error) {
+      showToast(error.message);
+      compareSelectedBtn.textContent = original;
+      compareSelectedBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('newChatBtn').addEventListener('click', () => {
+    sessionId = newSessionId();
+    localStorage.setItem(SESSION_KEY, sessionId);
+    switchView('chat');
+    resetChat(true);
+    input.focus();
+    showToast('已开始新对话');
+  });
+
+  document.getElementById('goFavoritesBtn').addEventListener('click', () => switchView('favorites'));
 }
 
 function initExamples() {
@@ -418,8 +869,7 @@ function initExamples() {
 
 async function checkStatus() {
   try {
-    const res = await fetch('/api/status');
-    const data = await res.json();
+    const data = await api('/api/status');
     if (data.aiReady) {
       aiStatus.classList.add('ready');
       statusText.textContent = 'DeepSeek 已连接';

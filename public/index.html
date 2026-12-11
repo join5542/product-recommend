@@ -17,28 +17,85 @@
           <p>用一句话，找到值得买的东西</p>
         </div>
       </div>
+
+      <nav class="tabs" id="tabs" aria-label="主导航">
+        <button type="button" class="tab active" data-view="chat">推荐</button>
+        <button type="button" class="tab" data-view="favorites">收藏</button>
+        <button type="button" class="tab" data-view="history">历史</button>
+        <button type="button" class="tab" data-view="compare">对比</button>
+      </nav>
+
       <div class="status" id="aiStatus" title="AI 服务状态">
         <span class="dot"></span>
         <span id="statusText">连接中…</span>
       </div>
     </header>
 
-    <main class="chat" id="chat" aria-live="polite">
-      <section class="hero" id="hero">
-        <h2>说说你想买什么</h2>
-        <p>告诉我预算、用途和偏好，我会从商品库里挑出合适的几款，说明推荐理由，并给出第三方电商购买入口。</p>
-        <div class="chips" id="heroChips"></div>
-        <p class="hero-note">本站不参与交易，价格与库存以跳转页面为准。</p>
+    <main class="content">
+      <section class="view active" id="view-chat">
+        <div class="chat" id="chat" aria-live="polite">
+          <section class="hero" id="hero">
+            <h2>说说你想买什么</h2>
+            <p>告诉我预算、用途和偏好，我会从商品库里挑出合适的几款，说明推荐理由，并给出第三方电商购买入口。</p>
+            <div class="chips" id="heroChips"></div>
+            <p class="hero-note">本站不参与交易，价格与库存以跳转页面为准。</p>
+          </section>
+        </div>
+
+        <footer class="composer">
+          <form id="composerForm" class="composer-form">
+            <textarea id="input" rows="1" maxlength="200" placeholder="例如：500 元以内、通勤用的降噪耳机"></textarea>
+            <button type="submit" id="sendBtn" aria-label="发送">发送</button>
+          </form>
+          <p class="composer-hint">按 Enter 发送，Shift + Enter 换行 · 推荐结果仅供参考</p>
+        </footer>
+      </section>
+
+      <section class="view" id="view-favorites" hidden>
+        <div class="page">
+          <div class="page-head">
+            <div>
+              <h2>收藏清单</h2>
+              <p class="muted" id="favoritesMeta">加载中…</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" class="btn primary" id="compareSelectedBtn" disabled>对比选中的商品</button>
+            </div>
+          </div>
+          <div id="favoritesList" class="page-body"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-history" hidden>
+        <div class="page">
+          <div class="page-head">
+            <div>
+              <h2>历史会话</h2>
+              <p class="muted" id="historyMeta">加载中…</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" class="btn" id="newChatBtn">新建对话</button>
+            </div>
+          </div>
+          <div id="historyList" class="page-body"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-compare" hidden>
+        <div class="page">
+          <div class="page-head">
+            <div>
+              <h2>对比记录</h2>
+              <p class="muted" id="compareMeta">加载中…</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" class="btn" id="goFavoritesBtn">去收藏页选商品</button>
+            </div>
+          </div>
+          <div id="compareList" class="page-body"></div>
+        </div>
       </section>
     </main>
-
-    <footer class="composer">
-      <form id="composerForm" class="composer-form">
-        <textarea id="input" rows="1" maxlength="200" placeholder="例如：500 元以内、通勤用的降噪耳机"></textarea>
-        <button type="submit" id="sendBtn" aria-label="发送">发送</button>
-      </form>
-      <p class="composer-hint">按 Enter 发送，Shift + Enter 换行 · 推荐结果仅供参考</p>
-    </footer>
   </div>
 
   <div class="modal" id="modal" hidden>
