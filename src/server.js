@@ -4,7 +4,7 @@ import { ROOT, loadEnv, aiReady, aiConfig } from './env.js';
 
 loadEnv();
 
-import { CATALOG, CATEGORIES, toCard } from './catalog.js';
+import { CATEGORIES, toCard } from './catalog.js';
 import { chatJSON } from './deepseek.js';
 import {
   detectBlocked,
@@ -16,7 +16,13 @@ import {
   buildSuggestions,
   heuristicCompare,
 } from './intent.js';
-import { getSession, invalidLinks, reportFeedback } from './sessions.js';
+import {
+  initDb, stats, favoriteIds, listFavorites, addFavorite, updateFavoriteNote, removeFavorite,
+  listConversations, getConversation, getMessages, deleteConversation,
+  upsertConversation, addMessage, getRecentMessages,
+  listComparisons, addComparison, deleteComparison,
+  getProductsByIds, addFeedback, brokenLinks,
+} from './db.js';
 
 const SYSTEM_PARSE = `你是购物需求解析器。把用户的中文购物需求解析为 JSON，只输出 JSON 对象：
 {
@@ -127,6 +133,34 @@ async function compareAI(items, question) {
   return clampText(data?.comparison, 300);
 }
 
+function loadConv(id) {
+  return getConversation(id) || {
+    id,
+    title: '',
+    conditions: {},
+    lastItems: [],
+    excluded: [],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+function cardWithFavorite(item, favSet) {
+  return { ...toCard(item), favorited: favSet.has(item.id) };
+}
+
+function summarizeItems(items) {
+  return `已推荐 ${items.length} 个商品：${items.map((i) => i.name).join('、')}`;
+}
+
+function saveTurn(conv, userText, assistantText, extra = {}) {
+  if (!conv.title) conv.title = userText.slice(0, 30);
+  Object.assign(conv, extra);
+  upsertConversation(conv);
+  addMessage(conv.id, 'user', userText);
+  addMessage(conv.id, 'assistant', assistantText);
+}
+
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
@@ -135,8 +169,9 @@ app.get('/api/status', (req, res) => {
   res.json({
     aiReady: aiReady(),
     model: aiReady() ? aiConfig().model : null,
-    catalogSize: CATALOG.length,
+    catalogSize: stats().products,
     categories: CATEGORIES,
+    counts: stats(),
   });
 });
 
@@ -151,23 +186,23 @@ app.post('/api/recommend', async (req, res) => {
     }
 
     const text = message.trim().slice(0, 200);
-    const session = getSession(sessionId.trim());
+    const conv = loadConv(sessionId.trim());
+    const excluded = new Set(conv.excluded);
+    const invalidLinks = brokenLinks();
+    const favSet = new Set(favoriteIds());
 
     const blocked = detectBlocked(text);
     if (blocked) {
-      return res.json({
-        type: 'blocked',
-        message: `抱歉，暂不支持推荐「${blocked}」相关商品。你可以换一个需求试试。`,
-      });
+      const reply = `抱歉，暂不支持推荐「${blocked}」相关商品。你可以换一个需求试试。`;
+      saveTurn(conv, text, reply);
+      return res.json({ type: 'blocked', message: reply });
     }
 
     const wantsMore = /换一批|再来(几|一)?(个|批)|其他的|别的|还有吗|再推荐/.test(text);
-    const wantsCompare = /对比|区别|哪个好|怎么选/.test(text) && session.lastItems.length >= 2;
-
-    session.turns.push({ role: 'user', content: text });
+    const wantsCompare = /对比|区别|哪个好|怎么选/.test(text) && conv.lastItems.length >= 2;
 
     if (wantsCompare) {
-      const picked = session.lastItems.slice(0, 3);
+      const picked = conv.lastItems.slice(0, 3);
       let comparison = '';
       if (aiReady()) {
         try {
@@ -177,8 +212,8 @@ app.post('/api/recommend', async (req, res) => {
         }
       }
       if (!comparison) comparison = heuristicCompare(picked);
-      session.turns.push({ role: 'assistant', content: comparison });
-      return res.json({ type: 'comparison', text: comparison, items: picked.map(toCard) });
+      saveTurn(conv, text, comparison);
+      return res.json({ type: 'comparison', text: comparison, items: picked.map((i) => cardWithFavorite(i, favSet)) });
     }
 
     let aiIntent = null;
@@ -191,34 +226,36 @@ app.post('/api/recommend', async (req, res) => {
     }
 
     const heuristic = parseIntentHeuristic(text);
-    session.conditions = mergeConditions(session.conditions, aiIntent, heuristic, wantsMore);
+    conv.conditions = mergeConditions(conv.conditions, aiIntent, heuristic, wantsMore);
 
-    const { budgetMax, budgetMin } = session.conditions;
+    const { budgetMax, budgetMin } = conv.conditions;
     if (/高端|旗舰|顶配/.test(text) && budgetMax != null && budgetMax < 800) {
       const raised = Math.max(1500, Math.round((budgetMax * 4) / 100) * 100);
+      const reply = `「${budgetMin ? `${budgetMin}–` : ''}${budgetMax} 元以内」和「高端旗舰」较难同时满足。`;
+      saveTurn(conv, text, reply);
       return res.json({
         type: 'conflict',
-        message: `「${budgetMin ? `${budgetMin}–` : ''}${budgetMax} 元以内」和「高端旗舰」较难同时满足。你可以选一条路继续：`,
+        message: reply,
         options: [`预算提高到 ${raised} 元`, `看看 ${budgetMax} 元内的实惠款`],
       });
     }
 
-    if (session.conditions.needClarify) {
+    if (conv.conditions.needClarify) {
       const options = aiIntent?.clarifyOptions?.length ? aiIntent.clarifyOptions : CATEGORIES;
-      return res.json({
-        type: 'clarify',
-        question: aiIntent?.clarifyQuestion || '你想买哪一类商品？告诉我品类或使用场景，我来帮你挑。',
-        options,
-      });
+      const question = aiIntent?.clarifyQuestion || '你想买哪一类商品？告诉我品类或使用场景，我来帮你挑。';
+      saveTurn(conv, text, question);
+      return res.json({ type: 'clarify', question, options });
     }
 
     if (wantsMore) {
-      for (const item of session.lastItems) session.excluded.add(item.id);
+      for (const item of conv.lastItems) excluded.add(item.id);
     }
 
-    const candidates = filterCandidates(session.conditions, session.excluded, invalidLinks, text);
+    const candidates = filterCandidates(conv.conditions, excluded, invalidLinks, text);
     if (!candidates.length) {
-      return res.json({ type: 'empty', suggestions: buildSuggestions(session.conditions) });
+      const suggestions = buildSuggestions(conv.conditions);
+      saveTurn(conv, text, '没有找到匹配的商品，已给出调整建议。', { excluded: [...excluded] });
+      return res.json({ type: 'empty', suggestions });
     }
 
     const pool = candidates.slice(0, 20);
@@ -228,9 +265,9 @@ app.post('/api/recommend', async (req, res) => {
 
     if (aiReady()) {
       try {
-        items = await recommendAI(pool, session.conditions, session.turns);
+        items = await recommendAI(pool, conv.conditions, getRecentMessages(conv.id, 6));
         if (items.length < 3 && pool.length >= 3) {
-          const retried = await recommendAI(pool, session.conditions, session.turns).catch(() => []);
+          const retried = await recommendAI(pool, conv.conditions, getRecentMessages(conv.id, 6)).catch(() => []);
           if (retried.length > items.length) items = retried;
         }
       } catch (err) {
@@ -249,18 +286,19 @@ app.post('/api/recommend', async (req, res) => {
     }
 
     if (!items.length) {
-      items = fallbackRecommend(candidates, session.conditions);
+      items = fallbackRecommend(candidates, conv.conditions);
       degraded = true;
       degradedReason = degradedReason || '已按规则筛选';
     }
 
-    session.lastItems = items;
-    session.turns.push({ role: 'assistant', content: `已推荐 ${items.length} 个商品` });
-    if (session.turns.length > 12) session.turns = session.turns.slice(-12);
+    saveTurn(conv, text, summarizeItems(items), {
+      lastItems: items,
+      excluded: [...excluded],
+    });
 
     return res.json({
       type: 'results',
-      items: items.map(toCard),
+      items: items.map((i) => cardWithFavorite(i, favSet)),
       degraded,
       degradedReason: degraded ? degradedReason : undefined,
       disclaimer: DISCLAIMER,
@@ -277,8 +315,85 @@ app.post('/api/feedback', (req, res) => {
   if (!['useful', 'useless', 'link_broken'].includes(type)) {
     return res.status(400).json({ error: 'INVALID_TYPE', message: '反馈类型无效' });
   }
-  const result = reportFeedback({ sessionId, productId, type, link });
+  const result = addFeedback({ conversationId: sessionId, productId, link, type });
   return res.json({ ok: true, ...result });
+});
+
+app.get('/api/favorites', (req, res) => {
+  res.json({ items: listFavorites() });
+});
+
+app.post('/api/favorites', (req, res) => {
+  const { productId, note } = req.body || {};
+  const products = getProductsByIds([String(productId || '')]);
+  if (!products.length) return res.status(400).json({ error: 'INVALID_PRODUCT', message: '商品不存在' });
+  addFavorite(products[0].id, typeof note === 'string' ? note.slice(0, 100) : '');
+  res.json({ ok: true, items: listFavorites() });
+});
+
+app.patch('/api/favorites/:productId', (req, res) => {
+  const { note } = req.body || {};
+  updateFavoriteNote(req.params.productId, typeof note === 'string' ? note.slice(0, 100) : '');
+  res.json({ ok: true, items: listFavorites() });
+});
+
+app.delete('/api/favorites/:productId', (req, res) => {
+  removeFavorite(req.params.productId);
+  res.json({ ok: true, items: listFavorites() });
+});
+
+app.get('/api/history', (req, res) => {
+  res.json({ items: listConversations(50) });
+});
+
+app.get('/api/history/:id', (req, res) => {
+  const conv = getConversation(req.params.id);
+  if (!conv) return res.status(404).json({ error: 'NOT_FOUND', message: '会话不存在' });
+  res.json({
+    id: conv.id,
+    title: conv.title,
+    updatedAt: conv.updatedAt,
+    messages: getMessages(conv.id),
+  });
+});
+
+app.delete('/api/history/:id', (req, res) => {
+  deleteConversation(req.params.id);
+  res.json({ ok: true, items: listConversations(50) });
+});
+
+app.get('/api/comparisons', (req, res) => {
+  res.json({ items: listComparisons() });
+});
+
+app.post('/api/comparisons', async (req, res) => {
+  try {
+    const raw = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
+    const ids = [...new Set(raw.map(String))].slice(0, 3);
+    const products = getProductsByIds(ids);
+    if (products.length < 2) {
+      return res.status(400).json({ error: 'NEED_MORE', message: '至少选择 2 件商品才能对比' });
+    }
+    let conclusion = '';
+    if (aiReady()) {
+      try {
+        conclusion = await compareAI(products, '请对比这些商品的主要差异');
+      } catch {
+        conclusion = '';
+      }
+    }
+    if (!conclusion) conclusion = heuristicCompare(products);
+    const id = addComparison(products.map((p) => p.id), conclusion);
+    res.json({ ok: true, id, items: listComparisons() });
+  } catch (err) {
+    console.error('[comparisons]', err);
+    res.status(500).json({ error: 'SERVER_ERROR', message: '对比生成失败，请稍后重试' });
+  }
+});
+
+app.delete('/api/comparisons/:id', (req, res) => {
+  deleteComparison(Number(req.params.id));
+  res.json({ ok: true, items: listComparisons() });
 });
 
 app.use('/api', (req, res) => {
@@ -299,8 +414,11 @@ app.use((err, req, res, next) => {
   return res.status(500).json({ error: 'SERVER_ERROR', message: '服务暂时不可用' });
 });
 
+await initDb();
+
 const port = Number(process.env.PORT) || 3000;
 app.listen(port, '0.0.0.0', () => {
+  const s = stats();
   console.log(`商品推荐服务已启动: http://localhost:${port}`);
-  console.log(`DeepSeek: ${aiReady() ? '已配置' : '未配置（将使用规则降级）'} | 商品库: ${CATALOG.length} 件`);
+  console.log(`DeepSeek: ${aiReady() ? '已配置' : '未配置（将使用规则降级）'} | 商品: ${s.products} | 会话: ${s.conversations} | 收藏: ${s.favorites} | 对比: ${s.comparisons}`);
 });
