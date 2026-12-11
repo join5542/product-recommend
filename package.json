@@ -1,0 +1,14 @@
+{
+  "name": "product-recommend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "对话式商品推荐网站（DeepSeek 驱动，跳转第三方电商）",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
