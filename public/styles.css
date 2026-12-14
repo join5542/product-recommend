@@ -1208,3 +1208,6 @@ button {
 .btn.platform.jd:hover { background: #ffefec; }
 .btn.platform.pdd { color: #b8231d; border-color: #f0c8c3; background: #fff5f3; }
 .btn.platform.pdd:hover { background: #ffedeb; }
+
+/* 隐藏字段不应被 .field 的 display:flex 覆盖 */
+.field[hidden] { display: none; }
