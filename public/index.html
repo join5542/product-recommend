@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app">
+  <div class="app" id="appRoot" hidden>
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark">选</div>
@@ -28,6 +28,11 @@
       <div class="status" id="aiStatus" title="AI 服务状态">
         <span class="dot"></span>
         <span id="statusText">连接中…</span>
+      </div>
+
+      <div class="user-box" id="userBox" hidden>
+        <span class="user-chip" id="userName">—</span>
+        <button type="button" class="link-btn" id="logoutBtn">退出</button>
       </div>
     </header>
 
@@ -96,6 +101,44 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <div class="auth-gate" id="authGate" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark">选</div>
+        <div>
+          <h1>选物</h1>
+          <p>用一句话，找到值得买的东西</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs" id="authTabs">
+        <button type="button" class="auth-tab active" data-mode="login">登录</button>
+        <button type="button" class="auth-tab" data-mode="register">注册</button>
+      </div>
+
+      <form id="authForm" class="auth-form" novalidate>
+        <label class="field">
+          <span>用户名</span>
+          <input id="authUser" name="username" autocomplete="username" maxlength="20" placeholder="3–20 位字母、数字、下划线或中文" />
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="authPass" name="password" type="password" autocomplete="current-password" maxlength="64" placeholder="至少 8 位" />
+        </label>
+        <label class="field" id="confirmField" hidden>
+          <span>确认密码</span>
+          <input id="authPass2" type="password" autocomplete="new-password" maxlength="64" placeholder="再输入一次密码" />
+        </label>
+
+        <p class="auth-error" id="authError" hidden></p>
+
+        <button type="submit" class="btn primary auth-submit" id="authSubmit">登录</button>
+      </form>
+
+      <p class="auth-hint">密码使用 scrypt 加盐哈希后存储，服务器不保存明文；登录状态保持 7 天。</p>
+    </div>
   </div>
 
   <div class="modal" id="modal" hidden>

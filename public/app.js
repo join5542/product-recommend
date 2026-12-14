@@ -34,6 +34,19 @@ const views = {
 };
 
 const favoritesList = document.getElementById('favoritesList');
+const appRoot = document.getElementById('appRoot');
+const authGate = document.getElementById('authGate');
+const authTabs = document.getElementById('authTabs');
+const authForm = document.getElementById('authForm');
+const authUser = document.getElementById('authUser');
+const authPass = document.getElementById('authPass');
+const authPass2 = document.getElementById('authPass2');
+const confirmField = document.getElementById('confirmField');
+const authError = document.getElementById('authError');
+const authSubmit = document.getElementById('authSubmit');
+const userBox = document.getElementById('userBox');
+const userName = document.getElementById('userName');
+const logoutBtn = document.getElementById('logoutBtn');
 const favoritesMeta = document.getElementById('favoritesMeta');
 const compareSelectedBtn = document.getElementById('compareSelectedBtn');
 const historyList = document.getElementById('historyList');
@@ -71,6 +84,8 @@ let favorites = [];
 let selectedFavoriteIds = new Set();
 let historyItems = [];
 let comparisons = [];
+let currentUser = null;
+let authMode = 'login';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -86,6 +101,10 @@ async function api(path, options = {}) {
     init.body = JSON.stringify(init.body);
   }
   const res = await fetch(path, init);
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    showAuth('login');
+    throw new Error('登录已过期，请重新登录');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.message || '请求失败，请稍后重试');
   return data;
@@ -433,6 +452,10 @@ async function send(rawText) {
 
   try {
     const data = await api('/api/recommend', { method: 'POST', body: { sessionId, message: text } });
+    if (data.sessionId && data.sessionId !== sessionId) {
+      sessionId = data.sessionId;
+      localStorage.setItem(SESSION_KEY, sessionId);
+    }
     loader.stop();
     renderResponse(data);
   } catch (error) {
@@ -785,6 +808,14 @@ function closeModal() {
 }
 
 function bindEvents() {
+  authTabs.addEventListener('click', (event) => {
+    const tab = event.target.closest('.auth-tab');
+    if (tab) setAuthMode(tab.dataset.mode);
+  });
+
+  authForm.addEventListener('submit', submitAuth);
+  logoutBtn.addEventListener('click', logout);
+
   tabs.addEventListener('click', (event) => {
     const tab = event.target.closest('.tab');
     if (tab) switchView(tab.dataset.view);
@@ -852,6 +883,109 @@ function bindEvents() {
   document.getElementById('goFavoritesBtn').addEventListener('click', () => switchView('favorites'));
 }
 
+function showAuthError(message) {
+  authError.textContent = message;
+  authError.hidden = false;
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  authTabs.querySelectorAll('.auth-tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.mode === mode);
+  });
+  confirmField.hidden = mode !== 'register';
+  authSubmit.textContent = mode === 'register' ? '注册并登录' : '登录';
+  authPass.autocomplete = mode === 'register' ? 'new-password' : 'current-password';
+  authError.hidden = true;
+}
+
+function showAuth(mode = 'login') {
+  currentUser = null;
+  appRoot.hidden = true;
+  userBox.hidden = true;
+  authGate.hidden = false;
+  setAuthMode(mode);
+  document.body.style.overflow = 'hidden';
+  authUser.focus();
+}
+
+function startApp() {
+  authGate.hidden = true;
+  appRoot.hidden = false;
+  userBox.hidden = false;
+  userName.textContent = currentUser.username;
+  document.body.style.overflow = '';
+  checkStatus();
+  input.focus();
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const username = authUser.value.trim();
+  const password = authPass.value;
+  authError.hidden = true;
+
+  if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{3,20}$/.test(username)) {
+    showAuthError('用户名需为 3–20 位字母、数字、下划线或中文');
+    return;
+  }
+  if (password.length < 8) {
+    showAuthError('密码至少 8 位');
+    return;
+  }
+  if (authMode === 'register' && password !== authPass2.value) {
+    showAuthError('两次输入的密码不一致');
+    return;
+  }
+
+  authSubmit.disabled = true;
+  try {
+    const data = await api(`/api/auth/${authMode}`, { method: 'POST', body: { username, password } });
+    currentUser = data.user;
+    sessionId = newSessionId();
+    localStorage.setItem(SESSION_KEY, sessionId);
+    authPass.value = '';
+    authPass2.value = '';
+    resetChat(true);
+    switchView('chat');
+    startApp();
+    showToast(authMode === 'register' ? '注册成功，已自动登录' : `欢迎回来，${currentUser.username}`);
+  } catch (error) {
+    showAuthError(error.message);
+  } finally {
+    authSubmit.disabled = false;
+  }
+}
+
+async function checkAuth() {
+  try {
+    const data = await api('/api/auth/me');
+    currentUser = data.user;
+    startApp();
+  } catch {
+    showAuth('login');
+  }
+}
+
+async function logout() {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch {
+    /* 忽略退出失败，前端仍回到登录页 */
+  }
+  currentUser = null;
+  sessionId = newSessionId();
+  localStorage.setItem(SESSION_KEY, sessionId);
+  favorites = [];
+  selectedFavoriteIds.clear();
+  historyItems = [];
+  comparisons = [];
+  resetChat(true);
+  switchView('chat');
+  showAuth('login');
+  showToast('已退出登录');
+}
+
 function initExamples() {
   const container = document.getElementById('heroChips');
   if (!container) return;
@@ -886,5 +1020,4 @@ async function checkStatus() {
 
 bindEvents();
 initExamples();
-checkStatus();
-input.focus();
+checkAuth();

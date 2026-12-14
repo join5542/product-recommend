@@ -1050,3 +1050,128 @@ button {
   .fav-row { flex-wrap: wrap; }
   .fav-actions { flex-direction: row; width: 100%; justify-content: flex-end; }
 }
+
+/* ---------- 第三轮：登录与账号 ---------- */
+.user-box { display: flex; align-items: center; gap: 8px; margin-left: 4px; }
+.user-box[hidden] { display: none; }
+
+.user-chip {
+  font-size: 12px;
+  background: #efece5;
+  border-radius: 999px;
+  padding: 5px 11px;
+  color: #4b463f;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-btn {
+  border: 0;
+  background: none;
+  color: #8a8378;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px;
+}
+
+.link-btn:hover { color: #b23b22; }
+
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  overflow-y: auto;
+  background: radial-gradient(circle at 20% 10%, #fdf7ec 0%, #f3efe6 55%, #ece7dc 100%);
+}
+
+.auth-gate[hidden] { display: none; }
+
+.auth-card {
+  width: 100%;
+  max-width: 400px;
+  background: var(--surface);
+  border: 1px solid #ece5d8;
+  border-radius: 22px;
+  padding: 30px 28px;
+  box-shadow: 0 24px 60px -30px rgba(60, 44, 24, 0.45);
+}
+
+.auth-brand {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 22px;
+}
+
+.auth-brand h1 { margin: 0; font-size: 22px; }
+.auth-brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+
+.auth-tabs {
+  display: flex;
+  gap: 4px;
+  background: #f3f0ea;
+  border-radius: 999px;
+  padding: 4px;
+  margin-bottom: 18px;
+}
+
+.auth-tab {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  padding: 8px;
+  font-size: 13px;
+  color: #7a746a;
+  cursor: pointer;
+}
+
+.auth-tab.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.auth-form { display: flex; flex-direction: column; gap: 12px; }
+
+.field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: #5c564d; }
+
+.field input {
+  border: 1px solid #e6dfd2;
+  background: #fbf9f5;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.field input:focus { border-color: #c9b49a; background: #fff; }
+
+.auth-error {
+  margin: 0;
+  font-size: 12px;
+  color: #b23b22;
+  background: #fff3ef;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.auth-error[hidden] { display: none; }
+
+.auth-submit { width: 100%; padding: 11px; font-size: 13.5px; margin-top: 4px; }
+
+.auth-hint { margin: 16px 0 0; font-size: 11px; color: #a39c91; line-height: 1.6; }
+
+.app[hidden] { display: none; }
+
+@media (max-width: 520px) {
+  .auth-card { padding: 24px 20px; }
+  .user-chip { max-width: 78px; }
+}
