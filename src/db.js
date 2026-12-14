@@ -5,7 +5,9 @@ import initSqlJs from 'sql.js';
 import { ROOT } from './env.js';
 import { CATALOG } from './catalog.js';
 
-const DB_FILE = path.join(ROOT, 'data', 'app.sqlite');
+const DATA_DIR = process.env.APP_DATA_DIR || path.join(ROOT, 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const DB_FILE = path.join(DATA_DIR, 'app.sqlite');
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
