@@ -490,7 +490,7 @@ app.post('/api/recommend', async (req, res) => {
     let degraded = false;
     let degradedReason = '';
 
-    const strongLocal = Boolean(conv.conditions.subcategory) && candidates.length >= 4;
+    const strongLocal = Boolean(conv.conditions.subcategory) && candidates.length >= 2;
     let webHandled = false;
 
     if (bochaReady() && !wantsMore && !strongLocal) {

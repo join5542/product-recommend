@@ -155,14 +155,21 @@ function migrate() {
 }
 
 function seedProducts() {
-  const { n } = get('SELECT COUNT(*) AS n FROM products');
-  if (n > 0) return;
   const now = Date.now();
   for (const item of CATALOG) {
     db.run(
       `INSERT INTO products
         (id, name, brand, category, subcategory, platform, price, rating, sales, tags, params, link, affiliate, status, updated_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         price = excluded.price,
+         rating = excluded.rating,
+         sales = excluded.sales,
+         tags = excluded.tags,
+         params = excluded.params,
+         link = excluded.link,
+         updated_at = excluded.updated_at`,
       [
         item.id, item.name, item.brand, item.category, item.subcategory, item.platform,
         item.price, item.rating, item.sales, JSON.stringify(item.tags), JSON.stringify(item.params),
