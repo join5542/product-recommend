@@ -96,6 +96,8 @@ export function toCard(item) {
     link: item.link,
     domain: domainOf(item.link),
     affiliate: Boolean(item.affiliate),
+    web: Boolean(item.web),
+    links: item.links || null,
     updatedText: timeAgo(item.updatedAt),
   };
 }

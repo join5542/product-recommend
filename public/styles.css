@@ -1211,3 +1211,7 @@ button {
 
 /* 隐藏字段不应被 .field 的 display:flex 覆盖 */
 .field[hidden] { display: none; }
+
+/* 全网检索来源标识 */
+.banner.info { background: #eef5ff; border-color: #d6e6fb; color: #2f5c8f; }
+.pill.web { background: #eef5ff; color: #2f5c8f; }

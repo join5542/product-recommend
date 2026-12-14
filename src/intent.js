@@ -245,8 +245,15 @@ export function buildSuggestions(conditions) {
 export function heuristicCompare(items) {
   if (items.length < 2) return '当前只有一件商品，暂时无法对比。';
   const [a, b] = items;
-  const priceDiff = a.price === b.price
-    ? '价格相同'
-    : `价格相差 ¥${Math.abs(a.price - b.price)}（${a.price < b.price ? a.name : b.name} 更低）`;
-  return `${a.name}（¥${a.price}，${a.params.join('、')}）与 ${b.name}（¥${b.price}，${b.params.join('、')}）相比，${priceDiff}。主要差异：前者侧重 ${a.params[0]}，后者侧重 ${b.params[0]}，建议按你最在意的参数选择。`;
+  const showPrice = (item) => (typeof item.price === 'number' ? `¥${item.price}` : '价格见页面');
+  const showParams = (item) => (item.params?.length ? item.params.join('、') : '以页面参数为准');
+
+  let priceDiff = '价格需以页面为准';
+  if (typeof a.price === 'number' && typeof b.price === 'number') {
+    priceDiff = a.price === b.price
+      ? '价格相同'
+      : `价格相差 ¥${Math.abs(a.price - b.price)}（${a.price < b.price ? a.name : b.name} 更低）`;
+  }
+
+  return `${a.name}（${showPrice(a)}，${showParams(a)}）与 ${b.name}（${showPrice(b)}，${showParams(b)}）相比，${priceDiff}。主要差异：前者侧重 ${a.params?.[0] || '页面详情'}，后者侧重 ${b.params?.[0] || '页面详情'}，建议按你最在意的参数选择。`;
 }

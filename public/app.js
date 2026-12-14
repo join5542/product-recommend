@@ -158,6 +158,18 @@ function formatTime(ts) {
   });
 }
 
+function priceText(value) {
+  return value == null ? '价格见页面' : `¥${value}`;
+}
+
+function domainOfLink(link) {
+  try {
+    return new URL(link).hostname;
+  } catch {
+    return '';
+  }
+}
+
 /* ---------- 导航 ---------- */
 
 function switchView(name) {
@@ -286,6 +298,7 @@ function buildCard(item) {
   media.append(el('span', 'glyph', GLYPH[item.category] || item.platform.slice(0, 1)));
   const badges = el('div', 'badges');
   badges.append(el('span', 'pill', item.platform));
+  if (item.web) badges.append(el('span', 'pill web', '全网'));
   if (item.affiliate) badges.append(el('span', 'pill ad', '广告'));
   media.append(badges);
   card.append(media);
@@ -295,8 +308,12 @@ function buildCard(item) {
 
   const priceRow = el('div', 'price-row');
   const price = el('div', 'price');
-  price.append(el('small', '', '¥'), document.createTextNode(String(item.price)));
-  priceRow.append(price, el('span', 'updated', `价格更新于 ${item.updatedText}`));
+  if (item.price == null) {
+    price.append(document.createTextNode('价格见页面'));
+  } else {
+    price.append(el('small', '', '¥'), document.createTextNode(String(item.price)));
+  }
+  priceRow.append(price, el('span', 'updated', item.web ? '来自全网检索' : `价格更新于 ${item.updatedText}`));
   body.append(priceRow);
 
   const reason = el('div', 'reason');
@@ -322,7 +339,7 @@ function buildCard(item) {
 
   const buyRow = el('div', 'buy-links');
   buyRow.append(el('span', 'buy-label', '购买'));
-  const links = platformLinks(item.name);
+  const links = { ...platformLinks(item.name), ...(item.links || {}) };
   for (const platform of PLATFORMS) {
     const button = el('button', `btn platform ${platform.key}`, platform.name);
     button.type = 'button';
@@ -358,6 +375,12 @@ function buildCard(item) {
 
 function buildResults(data) {
   const wrapper = el('div', 'results');
+
+  if (data.source === 'web') {
+    const banner = el('div', 'banner info');
+    banner.append(el('strong', '', '全网检索'), el('span', '', '：本次结合了京东、天猫等公开页面与本地商品库，价格以落地页为准。'));
+    wrapper.append(banner);
+  }
 
   if (data.degraded) {
     const banner = el('div', 'banner');
@@ -589,7 +612,7 @@ function renderFavorites() {
     const meta = el('div', 'fav-meta');
     meta.append(
       el('span', 'pill', product.platform),
-      el('span', 'price-sm', `¥${product.price}`),
+      el('span', 'price-sm', priceText(product.price)),
       el('span', 'muted', `收藏于 ${formatTime(entry.createdAt)}`),
     );
     main.append(meta);
@@ -809,7 +832,7 @@ function renderComparisons() {
     for (const product of record.products || []) {
       const box = el('div', 'compare-product');
       box.append(el('strong', '', product.name));
-      box.append(el('span', 'muted', `${product.platform} · ¥${product.price}`));
+      box.append(el('span', 'muted', `${product.platform} · ${priceText(product.price)}`));
       products.append(box);
     }
     card.append(products);
@@ -825,7 +848,7 @@ function openModal(item, platformKey = 'taobao', link = '') {
   const platform = PLATFORMS.find((p) => p.key === platformKey) || PLATFORMS[0];
   pendingLink = link || item.link || '';
   modalPlatform.textContent = platform.name;
-  modalDomain.textContent = platform.domain;
+  modalDomain.textContent = domainOfLink(pendingLink) || platform.domain;
   modalAd.hidden = !item.affiliate;
   modal.hidden = false;
   document.body.style.overflow = 'hidden';
