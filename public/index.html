@@ -40,10 +40,11 @@
       <section class="view active" id="view-chat">
         <div class="chat" id="chat" aria-live="polite">
           <section class="hero" id="hero">
-            <h2>说说你想买什么</h2>
-            <p>告诉我预算、用途和偏好，我会从商品库里挑出合适的几款，说明推荐理由，并给出第三方电商购买入口。</p>
+            <p class="kicker">AI 选物助手 · 不参与交易</p>
+            <h2>说说你想买<em>什么</em></h2>
+            <p class="lede">告诉我预算、用途和偏好，我会挑出合适的几款，说明推荐理由，并给出第三方电商购买入口。</p>
             <div class="chips" id="heroChips"></div>
-            <p class="hero-note">本站不参与交易，价格与库存以跳转页面为准。</p>
+            <p class="hero-note">价格与库存以跳转页面为准</p>
           </section>
         </div>
 
@@ -105,37 +106,47 @@
 
   <div class="auth-gate" id="authGate" hidden>
     <div class="auth-card">
-      <div class="auth-brand">
-        <div class="brand-mark">选</div>
-        <div>
-          <h1>选物</h1>
-          <p>用一句话，找到值得买的东西</p>
+      <aside class="auth-aside">
+        <div class="auth-brand">
+          <div class="brand-mark">选</div>
+          <div>
+            <h1>选物</h1>
+            <p>用一句话，找到值得买的东西</p>
+          </div>
         </div>
+        <p class="auth-poster">好用不贵，<br />先问再买。</p>
+        <ul class="auth-points">
+          <li>AI 从真实商品库中挑选并说明理由</li>
+          <li>淘宝 / 京东 / 拼多多一站跳转比价</li>
+          <li>收藏、对比、历史记录长期保存</li>
+        </ul>
+      </aside>
+
+      <div class="auth-panel">
+        <div class="auth-tabs" id="authTabs">
+          <button type="button" class="auth-tab active" data-mode="login">登录</button>
+          <button type="button" class="auth-tab" data-mode="register">注册</button>
+        </div>
+
+        <form id="authForm" class="auth-form" novalidate>
+          <label class="field">
+            <span>用户名</span>
+            <input id="authUser" name="username" autocomplete="username" maxlength="20" placeholder="3–20 位字母、数字、下划线或中文" />
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <input id="authPass" name="password" type="password" autocomplete="current-password" maxlength="64" placeholder="至少 8 位" />
+          </label>
+          <label class="field" id="confirmField" hidden>
+            <span>确认密码</span>
+            <input id="authPass2" type="password" autocomplete="new-password" maxlength="64" placeholder="再输入一次密码" />
+          </label>
+
+          <p class="auth-error" id="authError" hidden></p>
+
+          <button type="submit" class="btn primary auth-submit" id="authSubmit">登录</button>
+        </form>
       </div>
-
-      <div class="auth-tabs" id="authTabs">
-        <button type="button" class="auth-tab active" data-mode="login">登录</button>
-        <button type="button" class="auth-tab" data-mode="register">注册</button>
-      </div>
-
-      <form id="authForm" class="auth-form" novalidate>
-        <label class="field">
-          <span>用户名</span>
-          <input id="authUser" name="username" autocomplete="username" maxlength="20" placeholder="3–20 位字母、数字、下划线或中文" />
-        </label>
-        <label class="field">
-          <span>密码</span>
-          <input id="authPass" name="password" type="password" autocomplete="current-password" maxlength="64" placeholder="至少 8 位" />
-        </label>
-        <label class="field" id="confirmField" hidden>
-          <span>确认密码</span>
-          <input id="authPass2" type="password" autocomplete="new-password" maxlength="64" placeholder="再输入一次密码" />
-        </label>
-
-        <p class="auth-error" id="authError" hidden></p>
-
-        <button type="submit" class="btn primary auth-submit" id="authSubmit">登录</button>
-      </form>
     </div>
   </div>
 
@@ -151,8 +162,8 @@
       <p class="modal-warning">将打开该平台关于这件商品的搜索结果页，价格、库存与售后以平台页面为准。</p>
       <p class="modal-ad" id="modalAd" hidden>该链接含推广分成，不影响推荐排序。</p>
       <div class="modal-actions">
-        <button type="button" class="ghost" data-close>取消</button>
-        <button type="button" class="primary" id="modalGo">继续前往</button>
+        <button type="button" class="btn ghost" data-close>取消</button>
+        <button type="button" class="btn primary" id="modalGo">继续前往</button>
       </div>
     </div>
   </div>
