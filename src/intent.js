@@ -222,7 +222,7 @@ function ruleReason(item, conditions) {
   return `${focus}${item.params.slice(0, 2).join('、')}，${item.platform}参考价 ¥${item.price}`.slice(0, 80);
 }
 
-export function fallbackRecommend(candidates, conditions, limit = 5) {
+export function fallbackRecommend(candidates, conditions, limit = 4) {
   return candidates.slice(0, limit).map((item) => ({
     ...item,
     reason: ruleReason(item, conditions),

@@ -44,7 +44,7 @@ const SYSTEM_PARSE = `你是购物需求解析器。把用户的中文购物需�
 const SYSTEM_RECOMMEND = `你是中文商品导购助手。你只能从候选商品中选择，禁止编造商品、价格、参数、链接或品牌。
 输出 JSON：
 {"recommendations":[{"productId":"候选商品中的 productId","reason":"推荐理由，80字以内，只能引用给定字段","suitableFor":"适合人群，20字以内","tradeoff":"一个关键取舍，30字以内"}]}
-要求：推荐 3-5 个；按与用户需求的匹配度排序；同一平台最多 2 个；若候选无法满足用户的核心条件，返回 {"recommendations":[]}。只输出 JSON。`;
+要求：候选不少于 4 个时必须输出 4 个推荐；不足 4 个时返回全部可用商品；按与用户需求的匹配度排序；同一平台最多 2 个；若候选无法满足用户的核心条件，返回 {"recommendations":[]}。只输出 JSON。`;
 
 const SYSTEM_COMPARE = `你是中文商品对比助手。根据给定的商品字段做简明对比，150 字以内，不能编造字段之外的参数或价格。输出 JSON：{"comparison":"对比结论"}。只输出 JSON。`;
 
@@ -129,7 +129,7 @@ async function recommendAI(pool, conditions, turns) {
   const picked = [];
 
   for (const rec of list) {
-    if (picked.length >= 5) break;
+    if (picked.length >= 4) break;
     const id = clampText(rec?.productId, 40);
     if (!byId.has(id) || seen.has(id)) continue;
     const item = byId.get(id);
@@ -403,19 +403,23 @@ app.post('/api/recommend', async (req, res) => {
     if (aiReady()) {
       try {
         items = await recommendAI(pool, conv.conditions, getRecentMessages(conv.id, 6));
-        if (items.length < 3 && pool.length >= 3) {
+        if (items.length < 4 && pool.length >= 4) {
           const retried = await recommendAI(pool, conv.conditions, getRecentMessages(conv.id, 6)).catch(() => []);
           if (retried.length > items.length) items = retried;
+        }
+        if (items.length > 0 && items.length < 4 && pool.length > items.length) {
+          const chosen = new Set(items.map((i) => i.id));
+          const extras = fallbackRecommend(
+            pool.filter((c) => !chosen.has(c.id)),
+            conv.conditions,
+            4 - items.length,
+          );
+          items = items.concat(extras);
         }
       } catch (err) {
         degraded = true;
         degradedReason = 'AI 服务暂时不可用';
         console.error('[recommend-ai]', err.message);
-      }
-      if (items.length < 3 && pool.length >= 3) {
-        degraded = true;
-        degradedReason = degradedReason || 'AI 推荐结果不足';
-        items = [];
       }
     } else {
       degraded = true;
@@ -423,7 +427,7 @@ app.post('/api/recommend', async (req, res) => {
     }
 
     if (!items.length) {
-      items = fallbackRecommend(candidates, conv.conditions);
+      items = fallbackRecommend(candidates, conv.conditions, 4);
       degraded = true;
       degradedReason = degradedReason || '已按规则筛选';
     }
