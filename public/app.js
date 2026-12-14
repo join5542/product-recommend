@@ -61,6 +61,21 @@ const EXAMPLES = [
   '办公室零食，健康一点的',
 ];
 
+const PLATFORMS = [
+  { key: 'taobao', name: '淘宝', domain: 'taobao.com' },
+  { key: 'jd', name: '京东', domain: 'jd.com' },
+  { key: 'pdd', name: '拼多多', domain: 'yangkeduo.com' },
+];
+
+function platformLinks(name) {
+  const query = encodeURIComponent(name);
+  return {
+    taobao: `https://s.taobao.com/search?q=${query}`,
+    jd: `https://search.jd.com/Search?keyword=${query}&enc=utf-8`,
+    pdd: `https://mobile.yangkeduo.com/search_result.html?search_key=${query}`,
+  };
+}
+
 const GLYPH = { 数码: '数', 家电: '家', 美妆个护: '妆', 食品: '食', 运动: '运', 日用: '日' };
 const CAT_CLASS = {
   数码: 'cat-digital',
@@ -305,10 +320,18 @@ function buildCard(item) {
     body.append(params);
   }
 
+  const buyRow = el('div', 'buy-links');
+  buyRow.append(el('span', 'buy-label', '购买'));
+  const links = platformLinks(item.name);
+  for (const platform of PLATFORMS) {
+    const button = el('button', `btn platform ${platform.key}`, platform.name);
+    button.type = 'button';
+    button.addEventListener('click', () => openModal(item, platform.key, links[platform.key]));
+    buyRow.append(button);
+  }
+  body.append(buyRow);
+
   const actions = el('div', 'card-actions');
-  const buy = el('button', 'btn primary buy', '去购买');
-  buy.type = 'button';
-  buy.addEventListener('click', () => openModal(item));
 
   const fav = el('button', `btn mini${item.favorited ? ' active' : ''}`, item.favorited ? '已收藏' : '收藏');
   fav.type = 'button';
@@ -326,7 +349,7 @@ function buildCard(item) {
   broken.type = 'button';
   bindFeedback(broken, item, 'link_broken', '已上报链接问题，我们会尽快核实');
 
-  actions.append(buy, fav, useful, useless, broken);
+  actions.append(fav, useful, useless, broken);
   body.append(actions);
   card.append(body);
 
@@ -586,11 +609,18 @@ function renderFavorites() {
     });
     main.append(note);
 
-    const actions = el('div', 'fav-actions');
-    const buy = el('button', 'btn mini', '去购买');
-    buy.type = 'button';
-    buy.addEventListener('click', () => openModal(product));
+    const favLinks = platformLinks(product.name);
+    const buyRow = el('div', 'fav-buy');
+    buyRow.append(el('span', 'buy-label', '购买'));
+    for (const platform of PLATFORMS) {
+      const button = el('button', `btn platform ${platform.key}`, platform.name);
+      button.type = 'button';
+      button.addEventListener('click', () => openModal(product, platform.key, favLinks[platform.key]));
+      buyRow.append(button);
+    }
+    main.append(buyRow);
 
+    const actions = el('div', 'fav-actions');
     const remove = el('button', 'btn mini danger', '删除');
     remove.type = 'button';
     remove.addEventListener('click', async () => {
@@ -605,7 +635,7 @@ function renderFavorites() {
         showToast(error.message);
       }
     });
-    actions.append(buy, remove);
+    actions.append(remove);
 
     row.append(check, glyph, main, actions);
     list.append(row);
@@ -791,10 +821,11 @@ function renderComparisons() {
 
 /* ---------- 弹窗与事件 ---------- */
 
-function openModal(item) {
-  pendingLink = item.link;
-  modalPlatform.textContent = item.platform;
-  modalDomain.textContent = item.domain || '—';
+function openModal(item, platformKey = 'taobao', link = '') {
+  const platform = PLATFORMS.find((p) => p.key === platformKey) || PLATFORMS[0];
+  pendingLink = link || item.link || '';
+  modalPlatform.textContent = platform.name;
+  modalDomain.textContent = platform.domain;
   modalAd.hidden = !item.affiliate;
   modal.hidden = false;
   document.body.style.overflow = 'hidden';

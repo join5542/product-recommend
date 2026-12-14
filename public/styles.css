@@ -1175,3 +1175,36 @@ button {
   .auth-card { padding: 24px 20px; }
   .user-chip { max-width: 78px; }
 }
+
+/* ---------- 三平台购买入口 ---------- */
+.buy-links,
+.fav-buy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.fav-buy { margin-top: 2px; }
+
+.buy-label { font-size: 11.5px; color: var(--muted); margin-right: 2px; }
+
+.btn.platform {
+  padding: 7px 13px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: #fff;
+  border: 1px solid #e6dfd2;
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+
+.btn.platform:hover { transform: translateY(-1px); }
+
+.btn.platform.taobao { color: #d95b17; border-color: #f2d3bf; background: #fff8f2; }
+.btn.platform.taobao:hover { background: #fff1e6; }
+.btn.platform.jd { color: #c0261c; border-color: #f2c9c4; background: #fff6f4; }
+.btn.platform.jd:hover { background: #ffefec; }
+.btn.platform.pdd { color: #b8231d; border-color: #f0c8c3; background: #fff5f3; }
+.btn.platform.pdd:hover { background: #ffedeb; }
