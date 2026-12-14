@@ -378,7 +378,7 @@ function buildResults(data) {
 
   if (data.source === 'web') {
     const banner = el('div', 'banner info');
-    banner.append(el('strong', '', '全网检索'), el('span', '', '：本次结合了京东、天猫等公开页面与本地商品库，价格以落地页为准。'));
+    banner.append(el('strong', '', '全网检索'), el('span', '', '：商品线索来自京东、天猫、淘宝的公开页面，购买入口为平台搜索页，价格以页面为准。'));
     wrapper.append(banner);
   }
 

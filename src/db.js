@@ -424,3 +424,17 @@ export function stats() {
     comparisons: one('SELECT COUNT(*) AS n FROM comparisons'),
   };
 }
+
+export function upsertExternalProduct(item) {
+  run(
+    `INSERT OR REPLACE INTO products
+      (id, name, brand, category, subcategory, platform, price, rating, sales, tags, params, link, affiliate, status, updated_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'web', ?, ?)`,
+    [
+      item.id, item.name, item.brand || '', item.category || '', item.subcategory || null,
+      item.platform, item.price ?? null, item.rating || 0, item.sales || 0,
+      JSON.stringify(item.tags || []), JSON.stringify(item.params || []),
+      item.link, item.affiliate ? 1 : 0, item.updatedAt || Date.now(), Date.now(),
+    ],
+  );
+}

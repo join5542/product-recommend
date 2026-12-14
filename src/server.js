@@ -7,6 +7,7 @@ loadEnv();
 import { CATEGORIES, toCard } from './catalog.js';
 import { hashPassword, verifyPassword } from './auth.js';
 import { chatJSON } from './deepseek.js';
+import { bochaReady, searchWebProducts, classifyProductUrl, webItemId, platformSearchLink } from './search.js';
 import {
   detectBlocked,
   parseIntentHeuristic,
@@ -22,7 +23,7 @@ import {
   listConversations, getConversation, getMessages, deleteConversation,
   upsertConversation, addMessage, getRecentMessages,
   listComparisons, addComparison, deleteComparison,
-  getProductsByIds, addFeedback, brokenLinks,
+  getProductsByIds, addFeedback, brokenLinks, upsertExternalProduct,
   findUserByUsername, createUser, createAuthToken, getUserByToken, deleteAuthToken,
 } from './db.js';
 
@@ -47,6 +48,12 @@ const SYSTEM_RECOMMEND = `你是中文商品导购助手。你只能从候选商
 要求：候选不少于 4 个时必须输出 4 个推荐；不足 4 个时返回全部可用商品；按与用户需求的匹配度排序；同一平台最多 2 个；若候选无法满足用户的核心条件，返回 {"recommendations":[]}。只输出 JSON。`;
 
 const SYSTEM_COMPARE = `你是中文商品对比助手。根据给定的商品字段做简明对比，150 字以内，不能编造字段之外的参数或价格。输出 JSON：{"comparison":"对比结论"}。只输出 JSON。`;
+
+const SYSTEM_WEB = `你是商品筛选助手。根据候选搜索结果，为用户挑选最多 4 个真实存在的商品。
+只能使用 candidates 中的商品信息，禁止编造品牌、型号、价格或参数。
+输出 JSON：
+{"products":[{"url":"该商品对应的候选 url","name":"清理后的商品名，去掉站点名、【】和促销词","price":数字或null,"params":["参数1","参数2"],"reason":"推荐理由，60字以内，只能引用标题或摘要","suitableFor":"适合人群，20字以内","tradeoff":"一个取舍，30字以内"}]}
+要求：商品必须与用户想买的产品类型一致，候选里没有该品类就返回 {"products":[]}，不要用相近品类凑数；排除二手、翻新、配件、杂牌、工厂货；优先知名品牌；price 只有标题或摘要明确出现时才填写，否则 null；同一型号只保留一个；按匹配度排序；最多 4 个。只输出 JSON。`;
 
 const DISCLAIMER = '价格与库存以跳转页面为准';
 const COOKIE_NAME = 'xuanwu_auth';
@@ -167,6 +174,83 @@ async function compareAI(items, question) {
     },
   ], { timeoutMs: 20000, maxTokens: 500 });
   return clampText(data?.comparison, 300);
+}
+
+function buildWebItem(rec, conditions) {
+  const url = String(rec?.url || '');
+  const rule = classifyProductUrl(url);
+  if (!rule) return null;
+  const name = clampText(rec.name, 80);
+  if (name.length < 4) return null;
+  const price = Number(rec.price);
+  const params = Array.isArray(rec.params)
+    ? rec.params.map((p) => clampText(p, 40)).filter(Boolean).slice(0, 3)
+    : [];
+  return {
+    id: webItemId(url),
+    name,
+    brand: '',
+    category: conditions.category || '其他',
+    subcategory: conditions.subcategory || null,
+    platform: rule.platform,
+    price: Number.isFinite(price) && price > 0 ? price : null,
+    rating: 0,
+    sales: 0,
+    tags: [],
+    params,
+    link: platformSearchLink(rule.platform, name),
+    affiliate: false,
+    status: 'web',
+    web: true,
+    updatedAt: Date.now(),
+    reason: clampText(rec.reason, 90),
+    suitableFor: clampText(rec.suitableFor, 40),
+    tradeoff: clampText(rec.tradeoff, 50),
+  };
+}
+
+async function extractWebProducts(need, conditions, results, excluded) {
+  const usable = results.filter((r) => !excluded.has(webItemId(r.url)));
+  if (usable.length < 2) return [];
+
+  const data = await chatJSON([
+    { role: 'system', content: SYSTEM_WEB },
+    {
+      role: 'user',
+      content: JSON.stringify({
+        userNeed: need,
+        budgetMax: conditions.budgetMax ?? null,
+        candidates: usable.map(({ title, url, platform, snippet }) => ({ title, url, platform, snippet })),
+      }),
+    },
+  ], { timeoutMs: 30000, maxTokens: 1400 });
+
+  const list = Array.isArray(data?.products) ? data.products : [];
+  const seen = new Set();
+  const seenNames = new Set();
+  const items = [];
+
+  for (const rec of list) {
+    const item = buildWebItem(rec, conditions);
+    if (!item || seen.has(item.id) || excluded.has(item.id)) continue;
+    const nameKey = item.name.replace(/[\s【】\[\]（）()]/g, '').slice(0, 14);
+    if (seenNames.has(nameKey)) continue;
+    seen.add(item.id);
+    seenNames.add(nameKey);
+    items.push(item);
+    if (items.length >= 4) break;
+  }
+
+  return items;
+}
+
+function searchKeyword(text) {
+  return String(text || '')
+    .replace(/[零一二三四五六七八九十百千万两\d]+\s*(元|块|钱)?\s*(以内|以下|左右|上下|内)?/g, ' ')
+    .replace(/(预算|价位|价格|不超过|最多|最好|想要|想买|帮我|推荐|一个|一款|买|的|请|找)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 20);
 }
 
 function loadConv(userId, id) {
@@ -392,45 +476,73 @@ app.post('/api/recommend', async (req, res) => {
     const pool = candidates.slice(0, 20);
 
     let items = [];
+    let source = 'catalog';
     let degraded = false;
     let degradedReason = '';
 
-    if (!candidates.length) {
+    const strongLocal = Boolean(conv.conditions.subcategory) && candidates.length >= 4;
+    let webHandled = false;
+
+    if (bochaReady() && !wantsMore && !strongLocal) {
+      try {
+        const keyword = searchKeyword(text);
+        const results = await searchWebProducts({ keyword, budgetMax: conv.conditions.budgetMax });
+        const webItems = await extractWebProducts(text, conv.conditions, results, excluded);
+        webHandled = true;
+        if (webItems.length) {
+          items = webItems;
+          source = 'web';
+          for (const item of items) upsertExternalProduct(item);
+        }
+      } catch (err) {
+        console.error('[web-search]', err.message);
+      }
+    }
+
+    if (!items.length && webHandled) {
+      const suggestions = buildSuggestions(conv.conditions);
+      saveTurn(conv, text, '全网检索没有找到匹配的商品，已给出调整建议。', { excluded: [...excluded] });
+      return respond(res, conv, { type: 'empty', suggestions });
+    }
+
+    if (!items.length && !candidates.length) {
       const suggestions = buildSuggestions(conv.conditions);
       saveTurn(conv, text, '没有找到匹配的商品，已给出调整建议。', { excluded: [...excluded] });
       return respond(res, conv, { type: 'empty', suggestions });
     }
 
-    if (aiReady()) {
-      try {
-        items = await recommendAI(pool, conv.conditions, getRecentMessages(conv.id, 6));
-        if (items.length < 4 && pool.length >= 4) {
-          const retried = await recommendAI(pool, conv.conditions, getRecentMessages(conv.id, 6)).catch(() => []);
-          if (retried.length > items.length) items = retried;
-        }
-        if (items.length > 0 && items.length < 4 && pool.length > items.length) {
-          const chosen = new Set(items.map((i) => i.id));
-          const extras = fallbackRecommend(
-            pool.filter((c) => !chosen.has(c.id)),
-            conv.conditions,
-            4 - items.length,
-          );
-          items = items.concat(extras);
-        }
-      } catch (err) {
-        degraded = true;
-        degradedReason = 'AI 服务暂时不可用';
-        console.error('[recommend-ai]', err.message);
-      }
-    } else {
-      degraded = true;
-      degradedReason = '未配置 DeepSeek API Key';
-    }
-
     if (!items.length) {
-      items = fallbackRecommend(candidates, conv.conditions, 4);
-      degraded = true;
-      degradedReason = degradedReason || '已按规则筛选';
+      if (aiReady()) {
+        try {
+          items = await recommendAI(pool, conv.conditions, getRecentMessages(conv.id, 6));
+          if (items.length < 4 && pool.length >= 4) {
+            const retried = await recommendAI(pool, conv.conditions, getRecentMessages(conv.id, 6)).catch(() => []);
+            if (retried.length > items.length) items = retried;
+          }
+          if (items.length > 0 && items.length < 4 && pool.length > items.length) {
+            const chosen = new Set(items.map((i) => i.id));
+            const extras = fallbackRecommend(
+              pool.filter((c) => !chosen.has(c.id)),
+              conv.conditions,
+              4 - items.length,
+            );
+            items = items.concat(extras);
+          }
+        } catch (err) {
+          degraded = true;
+          degradedReason = 'AI 服务暂时不可用';
+          console.error('[recommend-ai]', err.message);
+        }
+      } else {
+        degraded = true;
+        degradedReason = '未配置 DeepSeek API Key';
+      }
+
+      if (!items.length) {
+        items = fallbackRecommend(candidates, conv.conditions, 4);
+        degraded = true;
+        degradedReason = degradedReason || '已按规则筛选';
+      }
     }
 
     saveTurn(conv, text, summarizeItems(items), {
@@ -441,10 +553,11 @@ app.post('/api/recommend', async (req, res) => {
     return respond(res, conv, {
       type: 'results',
       items: items.map((i) => cardWithFavorite(i, favSet)),
+      source,
       degraded,
       degradedReason: degraded ? degradedReason : undefined,
       disclaimer: DISCLAIMER,
-      canMore: candidates.length > items.length,
+      canMore: source === 'web' ? false : candidates.length > items.length,
     });
   } catch (err) {
     console.error('[recommend]', err);
