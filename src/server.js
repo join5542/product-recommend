@@ -52,8 +52,8 @@ const SYSTEM_COMPARE = `你是中文商品对比助手。根据给定的商品�
 const SYSTEM_WEB = `你是商品筛选助手。根据候选搜索结果，为用户挑选最多 4 个真实存在的商品。
 只能使用 candidates 中的商品信息，禁止编造品牌、型号、价格或参数。
 输出 JSON：
-{"products":[{"url":"该商品对应的候选 url","name":"清理后的商品名，去掉站点名、【】和促销词","price":数字或null,"params":["参数1","参数2"],"reason":"推荐理由，60字以内，只能引用标题或摘要","suitableFor":"适合人群，20字以内","tradeoff":"一个取舍，30字以内"}]}
-要求：商品必须与用户想买的产品类型一致，候选里没有该品类就返回 {"products":[]}，不要用相近品类凑数；排除二手、翻新、配件、杂牌、工厂货；优先知名品牌；price 只有标题或摘要明确出现时才填写，否则 null；同一型号只保留一个；按匹配度排序；最多 4 个。只输出 JSON。`;
+{"products":[{"url":"该商品对应的候选 url","name":"清理后的商品名，去掉站点名、店铺名、【】和促销词","price":数字或null,"params":["参数1","参数2"],"reason":"推荐理由，60字以内，只能引用标题或摘要","suitableFor":"适合人群，20字以内","tradeoff":"一个取舍，30字以内"}]}
+要求：商品必须与用户想买的产品类型一致，候选里没有该品类就返回 {"products":[]}，不要用相近品类凑数；name 不能包含店铺名（如“其他家”“XX旗舰店”）；排除二手、翻新、配件、杂牌、工厂货；优先知名品牌；price 只有标题或摘要明确出现时才填写，否则 null；同一型号只保留一个；按匹配度排序；最多 4 个。只输出 JSON。`;
 
 const DISCLAIMER = '价格与库存以跳转页面为准';
 const COOKIE_NAME = 'xuanwu_auth';
@@ -176,11 +176,21 @@ async function compareAI(items, question) {
   return clampText(data?.comparison, 300);
 }
 
+function cleanProductName(raw) {
+  return String(raw || '')
+    .replace(/【[^】]*】/g, ' ')
+    .replace(/^(其他家|京东|天猫|淘宝|拼多多|自营|旗舰店|专卖店|专营店)\s*/g, '')
+    .replace(/[-—]?\s*(京东|天猫|淘宝|拼多多)\s*$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
 function buildWebItem(rec, conditions) {
   const url = String(rec?.url || '');
   const rule = classifyProductUrl(url);
   if (!rule) return null;
-  const name = clampText(rec.name, 80);
+  const name = cleanProductName(rec.name);
   if (name.length < 4) return null;
   const price = Number(rec.price);
   const params = Array.isArray(rec.params)

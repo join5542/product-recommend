@@ -1215,3 +1215,6 @@ button {
 /* 全网检索来源标识 */
 .banner.info { background: #eef5ff; border-color: #d6e6fb; color: #2f5c8f; }
 .pill.web { background: #eef5ff; color: #2f5c8f; }
+
+/* 卡片不再使用占位图，标签改为普通行 */
+.card .badges { position: static; padding: 12px 14px 0; }

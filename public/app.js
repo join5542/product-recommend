@@ -294,14 +294,11 @@ async function toggleFavorite(button, item) {
 function buildCard(item) {
   const card = el('article', 'card');
 
-  const media = el('div', `card-media ${CAT_CLASS[item.category] || ''}`);
-  media.append(el('span', 'glyph', GLYPH[item.category] || item.platform.slice(0, 1)));
   const badges = el('div', 'badges');
   badges.append(el('span', 'pill', item.platform));
   if (item.web) badges.append(el('span', 'pill web', '全网'));
   if (item.affiliate) badges.append(el('span', 'pill ad', '广告'));
-  media.append(badges);
-  card.append(media);
+  card.append(badges);
 
   const body = el('div', 'card-body');
   body.append(el('h3', 'card-title', item.name));
