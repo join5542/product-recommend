@@ -5,6 +5,7 @@ import { ROOT, loadEnv, aiReady, aiConfig } from './env.js';
 loadEnv();
 
 import { CATEGORIES, toCard } from './catalog.js';
+import { hashPassword, verifyPassword } from './auth.js';
 import { chatJSON } from './deepseek.js';
 import {
   detectBlocked,
@@ -22,6 +23,7 @@ import {
   upsertConversation, addMessage, getRecentMessages,
   listComparisons, addComparison, deleteComparison,
   getProductsByIds, addFeedback, brokenLinks,
+  findUserByUsername, createUser, createAuthToken, getUserByToken, deleteAuthToken,
 } from './db.js';
 
 const SYSTEM_PARSE = `你是购物需求解析器。把用户的中文购物需求解析为 JSON，只输出 JSON 对象：
@@ -47,10 +49,44 @@ const SYSTEM_RECOMMEND = `你是中文商品导购助手。你只能从候选商
 const SYSTEM_COMPARE = `你是中文商品对比助手。根据给定的商品字段做简明对比，150 字以内，不能编造字段之外的参数或价格。输出 JSON：{"comparison":"对比结论"}。只输出 JSON。`;
 
 const DISCLAIMER = '价格与库存以跳转页面为准';
+const COOKIE_NAME = 'xuanwu_auth';
+const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
 function clampText(value, max) {
   if (typeof value !== 'string') return '';
   return value.replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function parseCookies(req) {
+  const raw = req.headers.cookie || '';
+  const out = {};
+  for (const part of raw.split(';')) {
+    const index = part.indexOf('=');
+    if (index > 0) out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
+  }
+  return out;
+}
+
+function readToken(req) {
+  return parseCookies(req)[COOKIE_NAME] || '';
+}
+
+function isSecure(req) {
+  return req.secure || req.headers['x-forwarded-proto'] === 'https';
+}
+
+function setAuthCookie(req, res, token) {
+  res.cookie(COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isSecure(req),
+    maxAge: COOKIE_MAX_AGE,
+    path: '/',
+  });
+}
+
+function clearAuthCookie(res) {
+  res.clearCookie(COOKIE_NAME, { httpOnly: true, sameSite: 'lax', path: '/' });
 }
 
 async function parseIntentAI(text) {
@@ -133,9 +169,10 @@ async function compareAI(items, question) {
   return clampText(data?.comparison, 300);
 }
 
-function loadConv(id) {
-  return getConversation(id) || {
+function loadConv(userId, id) {
+  return getConversation(userId, id) || {
     id,
+    userId,
     title: '',
     conditions: {},
     lastItems: [],
@@ -161,22 +198,118 @@ function saveTurn(conv, userText, assistantText, extra = {}) {
   addMessage(conv.id, 'assistant', assistantText);
 }
 
+function respond(res, conv, payload) {
+  res.json({ ...payload, sessionId: conv.id });
+}
+
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
 
 app.get('/api/status', (req, res) => {
+  const s = stats();
   res.json({
     aiReady: aiReady(),
     model: aiReady() ? aiConfig().model : null,
-    catalogSize: stats().products,
+    catalogSize: s.products,
     categories: CATEGORIES,
-    counts: stats(),
   });
 });
 
+/* ---------- 注册 / 登录 ---------- */
+
+const failures = new Map();
+
+function tooManyAttempts(ip) {
+  const record = failures.get(ip);
+  if (!record) return false;
+  if (Date.now() > record.resetAt) {
+    failures.delete(ip);
+    return false;
+  }
+  return record.count >= 10;
+}
+
+function recordFailure(ip) {
+  const now = Date.now();
+  const record = failures.get(ip);
+  if (!record || now > record.resetAt) {
+    failures.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+  } else {
+    record.count += 1;
+  }
+}
+
+app.post('/api/auth/register', (req, res) => {
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
+
+  if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{3,20}$/.test(username)) {
+    return res.status(400).json({ error: 'INVALID_USERNAME', message: '用户名需为 3–20 位字母、数字、下划线或中文' });
+  }
+  if (password.length < 8 || password.length > 64) {
+    return res.status(400).json({ error: 'INVALID_PASSWORD', message: '密码长度需为 8–64 位' });
+  }
+  if (findUserByUsername(username)) {
+    return res.status(409).json({ error: 'USER_EXISTS', message: '该用户名已被注册' });
+  }
+
+  const { salt, hash } = hashPassword(password);
+  const user = createUser({ username, passwordHash: hash, salt });
+  const token = createAuthToken(user.id);
+  setAuthCookie(req, res, token);
+  return res.json({ ok: true, user: { username: user.username, createdAt: user.createdAt } });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const ip = req.ip || 'unknown';
+  if (tooManyAttempts(ip)) {
+    return res.status(429).json({ error: 'TOO_MANY', message: '尝试次数过多，请 10 分钟后再试' });
+  }
+
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
+  const row = findUserByUsername(username);
+
+  if (!row || !verifyPassword(password, row.salt, row.password_hash)) {
+    recordFailure(ip);
+    return res.status(401).json({ error: 'BAD_CREDENTIALS', message: '用户名或密码错误' });
+  }
+
+  failures.delete(ip);
+  const token = createAuthToken(row.id);
+  setAuthCookie(req, res, token);
+  return res.json({ ok: true, user: { username: row.username, createdAt: row.created_at } });
+});
+
+/* ---------- 登录校验 ---------- */
+
+app.use('/api', (req, res, next) => {
+  const token = readToken(req);
+  const user = getUserByToken(token);
+  if (!user) {
+    return res.status(401).json({ error: 'UNAUTHORIZED', message: '请先登录后再使用' });
+  }
+  req.user = user;
+  req.authToken = token;
+  next();
+});
+
+app.get('/api/auth/me', (req, res) => {
+  res.json({ user: { username: req.user.username, createdAt: req.user.createdAt } });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  deleteAuthToken(req.authToken);
+  clearAuthCookie(res);
+  res.json({ ok: true });
+});
+
+/* ---------- 推荐 ---------- */
+
 app.post('/api/recommend', async (req, res) => {
   try {
+    const userId = req.user.id;
     const { sessionId, message } = req.body || {};
     if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 64) {
       return res.status(400).json({ error: 'INVALID_SESSION', message: '会话标识无效' });
@@ -186,16 +319,16 @@ app.post('/api/recommend', async (req, res) => {
     }
 
     const text = message.trim().slice(0, 200);
-    const conv = loadConv(sessionId.trim());
+    const conv = loadConv(userId, sessionId.trim());
     const excluded = new Set(conv.excluded);
     const invalidLinks = brokenLinks();
-    const favSet = new Set(favoriteIds());
+    const favSet = new Set(favoriteIds(userId));
 
     const blocked = detectBlocked(text);
     if (blocked) {
       const reply = `抱歉，暂不支持推荐「${blocked}」相关商品。你可以换一个需求试试。`;
       saveTurn(conv, text, reply);
-      return res.json({ type: 'blocked', message: reply });
+      return respond(res, conv, { type: 'blocked', message: reply });
     }
 
     const wantsMore = /换一批|再来(几|一)?(个|批)|其他的|别的|还有吗|再推荐/.test(text);
@@ -213,7 +346,11 @@ app.post('/api/recommend', async (req, res) => {
       }
       if (!comparison) comparison = heuristicCompare(picked);
       saveTurn(conv, text, comparison);
-      return res.json({ type: 'comparison', text: comparison, items: picked.map((i) => cardWithFavorite(i, favSet)) });
+      return respond(res, conv, {
+        type: 'comparison',
+        text: comparison,
+        items: picked.map((i) => cardWithFavorite(i, favSet)),
+      });
     }
 
     let aiIntent = null;
@@ -233,7 +370,7 @@ app.post('/api/recommend', async (req, res) => {
       const raised = Math.max(1500, Math.round((budgetMax * 4) / 100) * 100);
       const reply = `「${budgetMin ? `${budgetMin}–` : ''}${budgetMax} 元以内」和「高端旗舰」较难同时满足。`;
       saveTurn(conv, text, reply);
-      return res.json({
+      return respond(res, conv, {
         type: 'conflict',
         message: reply,
         options: [`预算提高到 ${raised} 元`, `看看 ${budgetMax} 元内的实惠款`],
@@ -244,7 +381,7 @@ app.post('/api/recommend', async (req, res) => {
       const options = aiIntent?.clarifyOptions?.length ? aiIntent.clarifyOptions : CATEGORIES;
       const question = aiIntent?.clarifyQuestion || '你想买哪一类商品？告诉我品类或使用场景，我来帮你挑。';
       saveTurn(conv, text, question);
-      return res.json({ type: 'clarify', question, options });
+      return respond(res, conv, { type: 'clarify', question, options });
     }
 
     if (wantsMore) {
@@ -255,7 +392,7 @@ app.post('/api/recommend', async (req, res) => {
     if (!candidates.length) {
       const suggestions = buildSuggestions(conv.conditions);
       saveTurn(conv, text, '没有找到匹配的商品，已给出调整建议。', { excluded: [...excluded] });
-      return res.json({ type: 'empty', suggestions });
+      return respond(res, conv, { type: 'empty', suggestions });
     }
 
     const pool = candidates.slice(0, 20);
@@ -296,7 +433,7 @@ app.post('/api/recommend', async (req, res) => {
       excluded: [...excluded],
     });
 
-    return res.json({
+    return respond(res, conv, {
       type: 'results',
       items: items.map((i) => cardWithFavorite(i, favSet)),
       degraded,
@@ -315,39 +452,43 @@ app.post('/api/feedback', (req, res) => {
   if (!['useful', 'useless', 'link_broken'].includes(type)) {
     return res.status(400).json({ error: 'INVALID_TYPE', message: '反馈类型无效' });
   }
-  const result = addFeedback({ conversationId: sessionId, productId, link, type });
+  const result = addFeedback({ userId: req.user.id, conversationId: sessionId, productId, link, type });
   return res.json({ ok: true, ...result });
 });
 
+/* ---------- 收藏 ---------- */
+
 app.get('/api/favorites', (req, res) => {
-  res.json({ items: listFavorites() });
+  res.json({ items: listFavorites(req.user.id) });
 });
 
 app.post('/api/favorites', (req, res) => {
   const { productId, note } = req.body || {};
   const products = getProductsByIds([String(productId || '')]);
   if (!products.length) return res.status(400).json({ error: 'INVALID_PRODUCT', message: '商品不存在' });
-  addFavorite(products[0].id, typeof note === 'string' ? note.slice(0, 100) : '');
-  res.json({ ok: true, items: listFavorites() });
+  addFavorite(req.user.id, products[0].id, typeof note === 'string' ? note.slice(0, 100) : '');
+  res.json({ ok: true, items: listFavorites(req.user.id) });
 });
 
 app.patch('/api/favorites/:productId', (req, res) => {
   const { note } = req.body || {};
-  updateFavoriteNote(req.params.productId, typeof note === 'string' ? note.slice(0, 100) : '');
-  res.json({ ok: true, items: listFavorites() });
+  updateFavoriteNote(req.user.id, req.params.productId, typeof note === 'string' ? note.slice(0, 100) : '');
+  res.json({ ok: true, items: listFavorites(req.user.id) });
 });
 
 app.delete('/api/favorites/:productId', (req, res) => {
-  removeFavorite(req.params.productId);
-  res.json({ ok: true, items: listFavorites() });
+  removeFavorite(req.user.id, req.params.productId);
+  res.json({ ok: true, items: listFavorites(req.user.id) });
 });
 
+/* ---------- 历史 ---------- */
+
 app.get('/api/history', (req, res) => {
-  res.json({ items: listConversations(50) });
+  res.json({ items: listConversations(req.user.id, 50) });
 });
 
 app.get('/api/history/:id', (req, res) => {
-  const conv = getConversation(req.params.id);
+  const conv = getConversation(req.user.id, req.params.id);
   if (!conv) return res.status(404).json({ error: 'NOT_FOUND', message: '会话不存在' });
   res.json({
     id: conv.id,
@@ -358,12 +499,14 @@ app.get('/api/history/:id', (req, res) => {
 });
 
 app.delete('/api/history/:id', (req, res) => {
-  deleteConversation(req.params.id);
-  res.json({ ok: true, items: listConversations(50) });
+  deleteConversation(req.user.id, req.params.id);
+  res.json({ ok: true, items: listConversations(req.user.id, 50) });
 });
 
+/* ---------- 对比 ---------- */
+
 app.get('/api/comparisons', (req, res) => {
-  res.json({ items: listComparisons() });
+  res.json({ items: listComparisons(req.user.id) });
 });
 
 app.post('/api/comparisons', async (req, res) => {
@@ -383,8 +526,8 @@ app.post('/api/comparisons', async (req, res) => {
       }
     }
     if (!conclusion) conclusion = heuristicCompare(products);
-    const id = addComparison(products.map((p) => p.id), conclusion);
-    res.json({ ok: true, id, items: listComparisons() });
+    const id = addComparison(req.user.id, products.map((p) => p.id), conclusion);
+    res.json({ ok: true, id, items: listComparisons(req.user.id) });
   } catch (err) {
     console.error('[comparisons]', err);
     res.status(500).json({ error: 'SERVER_ERROR', message: '对比生成失败，请稍后重试' });
@@ -392,8 +535,8 @@ app.post('/api/comparisons', async (req, res) => {
 });
 
 app.delete('/api/comparisons/:id', (req, res) => {
-  deleteComparison(Number(req.params.id));
-  res.json({ ok: true, items: listComparisons() });
+  deleteComparison(req.user.id, Number(req.params.id));
+  res.json({ ok: true, items: listComparisons(req.user.id) });
 });
 
 app.use('/api', (req, res) => {
@@ -420,5 +563,5 @@ const port = Number(process.env.PORT) || 3000;
 app.listen(port, '0.0.0.0', () => {
   const s = stats();
   console.log(`商品推荐服务已启动: http://localhost:${port}`);
-  console.log(`DeepSeek: ${aiReady() ? '已配置' : '未配置（将使用规则降级）'} | 商品: ${s.products} | 会话: ${s.conversations} | 收藏: ${s.favorites} | 对比: ${s.comparisons}`);
+  console.log(`DeepSeek: ${aiReady() ? '已配置' : '未配置（将使用规则降级）'} | 商品: ${s.products} | 用户: ${s.users} | 会话: ${s.conversations}`);
 });

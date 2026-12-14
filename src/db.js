@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import initSqlJs from 'sql.js';
 import { ROOT } from './env.js';
 import { CATALOG } from './catalog.js';
@@ -7,6 +8,19 @@ import { CATALOG } from './catalog.js';
 const DB_FILE = path.join(ROOT, 'data', 'app.sqlite');
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at INTEGER,
+  expires_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS products (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -27,6 +41,7 @@ CREATE TABLE IF NOT EXISTS products (
 );
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
+  user_id TEXT,
   title TEXT,
   conditions TEXT,
   last_items TEXT,
@@ -43,18 +58,22 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE TABLE IF NOT EXISTS favorites (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  product_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  product_id TEXT NOT NULL,
   note TEXT DEFAULT '',
-  created_at INTEGER
+  created_at INTEGER,
+  UNIQUE(user_id, product_id)
 );
 CREATE TABLE IF NOT EXISTS comparisons (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT,
   product_ids TEXT NOT NULL,
   conclusion TEXT,
   created_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS feedback (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT,
   conversation_id TEXT,
   product_id TEXT,
   link TEXT,
@@ -79,6 +98,7 @@ export async function initDb() {
     ? new SQL.Database(fs.readFileSync(DB_FILE))
     : new SQL.Database();
   db.run(SCHEMA);
+  migrate();
   seedProducts();
   persist();
   return db;
@@ -102,6 +122,38 @@ export function run(sql, params = []) {
   persist();
 }
 
+function hasColumn(table, column) {
+  return all(`PRAGMA table_info(${table})`).some((row) => row.name === column);
+}
+
+function migrate() {
+  for (const table of ['conversations', 'comparisons', 'feedback']) {
+    if (!hasColumn(table, 'user_id')) {
+      db.run(`ALTER TABLE ${table} ADD COLUMN user_id TEXT`);
+    }
+  }
+
+  if (!hasColumn('favorites', 'user_id')) {
+    db.run('ALTER TABLE favorites RENAME TO favorites_legacy');
+    db.run(`CREATE TABLE favorites (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      note TEXT DEFAULT '',
+      created_at INTEGER,
+      UNIQUE(user_id, product_id)
+    )`);
+    db.run(`INSERT INTO favorites (user_id, product_id, note, created_at)
+            SELECT '', product_id, note, created_at FROM favorites_legacy`);
+    db.run('DROP TABLE favorites_legacy');
+  }
+
+  db.run('CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_compare_user ON comparisons(user_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_fav_user ON favorites(user_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_auth_expires ON auth_sessions(expires_at)');
+}
+
 function seedProducts() {
   const { n } = get('SELECT COUNT(*) AS n FROM products');
   if (n > 0) return;
@@ -119,6 +171,54 @@ function seedProducts() {
     );
   }
 }
+
+/* ---------- 账号 ---------- */
+
+export function findUserByUsername(username) {
+  return get('SELECT * FROM users WHERE username = ?', [username]);
+}
+
+export function createUser({ username, passwordHash, salt }) {
+  const id = randomUUID();
+  run(
+    'INSERT INTO users (id, username, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)',
+    [id, username, passwordHash, salt, Date.now()],
+  );
+  return { id, username, createdAt: Date.now() };
+}
+
+export function createAuthToken(userId, ttlMs = 7 * 24 * 60 * 60 * 1000) {
+  const token = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
+  const now = Date.now();
+  run(
+    'INSERT INTO auth_sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
+    [token, userId, now, now + ttlMs],
+  );
+  return token;
+}
+
+export function getUserByToken(token) {
+  if (!token) return null;
+  const row = get(
+    `SELECT u.id, u.username, u.created_at, s.expires_at
+     FROM auth_sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token = ?`,
+    [token],
+  );
+  if (!row) return null;
+  if (row.expires_at < Date.now()) {
+    run('DELETE FROM auth_sessions WHERE token = ?', [token]);
+    return null;
+  }
+  return { id: row.id, username: row.username, createdAt: row.created_at };
+}
+
+export function deleteAuthToken(token) {
+  if (!token) return;
+  run('DELETE FROM auth_sessions WHERE token = ?', [token]);
+}
+
+/* ---------- 商品 ---------- */
 
 export function rowToProduct(row) {
   if (!row) return null;
@@ -157,11 +257,15 @@ export function getProductsByIds(ids) {
   return ids.map((id) => map.get(id)).filter(Boolean);
 }
 
-export function listFavorites() {
+/* ---------- 收藏（按用户隔离） ---------- */
+
+export function listFavorites(userId) {
   return all(
     `SELECT f.product_id, f.note, f.created_at, p.*
      FROM favorites f JOIN products p ON p.id = f.product_id
+     WHERE f.user_id = ?
      ORDER BY f.created_at DESC`,
+    [userId],
   ).map((row) => ({
     product: rowToProduct(row),
     note: row.note || '',
@@ -169,28 +273,34 @@ export function listFavorites() {
   }));
 }
 
-export function addFavorite(productId, note = '') {
-  run('INSERT OR IGNORE INTO favorites (product_id, note, created_at) VALUES (?, ?, ?)', [productId, note, Date.now()]);
-  if (note) run('UPDATE favorites SET note = ? WHERE product_id = ?', [note, productId]);
+export function addFavorite(userId, productId, note = '') {
+  run(
+    'INSERT OR IGNORE INTO favorites (user_id, product_id, note, created_at) VALUES (?, ?, ?, ?)',
+    [userId, productId, note, Date.now()],
+  );
+  if (note) run('UPDATE favorites SET note = ? WHERE user_id = ? AND product_id = ?', [note, userId, productId]);
 }
 
-export function updateFavoriteNote(productId, note) {
-  return run('UPDATE favorites SET note = ? WHERE product_id = ?', [note, productId]);
+export function updateFavoriteNote(userId, productId, note) {
+  return run('UPDATE favorites SET note = ? WHERE user_id = ? AND product_id = ?', [note, userId, productId]);
 }
 
-export function removeFavorite(productId) {
-  return run('DELETE FROM favorites WHERE product_id = ?', [productId]);
+export function removeFavorite(userId, productId) {
+  return run('DELETE FROM favorites WHERE user_id = ? AND product_id = ?', [userId, productId]);
 }
 
-export function favoriteIds() {
-  return all('SELECT product_id FROM favorites').map((r) => r.product_id);
+export function favoriteIds(userId) {
+  return all('SELECT product_id FROM favorites WHERE user_id = ?', [userId]).map((r) => r.product_id);
 }
 
-export function getConversation(id) {
-  const row = get('SELECT * FROM conversations WHERE id = ?', [id]);
+/* ---------- 会话（按用户隔离） ---------- */
+
+export function getConversation(userId, id) {
+  const row = get('SELECT * FROM conversations WHERE id = ? AND user_id = ?', [id, userId]);
   if (!row) return null;
   return {
     id: row.id,
+    userId: row.user_id,
     title: row.title || '',
     conditions: JSON.parse(row.conditions || '{}'),
     lastItems: JSON.parse(row.last_items || '[]'),
@@ -202,19 +312,23 @@ export function getConversation(id) {
 
 export function upsertConversation(conv) {
   const now = Date.now();
-  const existing = get('SELECT id FROM conversations WHERE id = ?', [conv.id]);
+  const existing = get('SELECT id, user_id FROM conversations WHERE id = ?', [conv.id]);
+  if (existing && existing.user_id !== conv.userId) {
+    conv.id = randomUUID();
+  }
   const title = (conv.title || '').slice(0, 40);
-  if (existing) {
+  if (existing && existing.user_id === conv.userId) {
     run(
       'UPDATE conversations SET title = ?, conditions = ?, last_items = ?, excluded = ?, updated_at = ? WHERE id = ?',
       [title, JSON.stringify(conv.conditions || {}), JSON.stringify(conv.lastItems || []), JSON.stringify(conv.excluded || []), now, conv.id],
     );
   } else {
     run(
-      'INSERT INTO conversations (id, title, conditions, last_items, excluded, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [conv.id, title, JSON.stringify(conv.conditions || {}), JSON.stringify(conv.lastItems || []), JSON.stringify(conv.excluded || []), now, now],
+      'INSERT INTO conversations (id, user_id, title, conditions, last_items, excluded, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [conv.id, conv.userId, title, JSON.stringify(conv.conditions || {}), JSON.stringify(conv.lastItems || []), JSON.stringify(conv.excluded || []), now, now],
     );
   }
+  return conv;
 }
 
 export function addMessage(conversationId, role, content) {
@@ -232,15 +346,15 @@ export function getRecentMessages(conversationId, limit = 6) {
   return rows.reverse();
 }
 
-export function listConversations(limit = 50) {
+export function listConversations(userId, limit = 50) {
   return all(
     `SELECT c.id, c.title, c.updated_at,
             (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
      FROM conversations c
-     WHERE c.title IS NOT NULL AND c.title != ''
+     WHERE c.user_id = ? AND c.title IS NOT NULL AND c.title != ''
      ORDER BY c.updated_at DESC
      LIMIT ?`,
-    [limit],
+    [userId, limit],
   ).map((r) => ({ id: r.id, title: r.title, updatedAt: r.updated_at, messageCount: r.message_count }));
 }
 
@@ -251,13 +365,17 @@ export function getMessages(conversationId) {
   ).map((r) => ({ role: r.role, content: r.content, createdAt: r.created_at }));
 }
 
-export function deleteConversation(id) {
+export function deleteConversation(userId, id) {
+  const owned = get('SELECT id FROM conversations WHERE id = ? AND user_id = ?', [id, userId]);
+  if (!owned) return;
   run('DELETE FROM messages WHERE conversation_id = ?', [id]);
   run('DELETE FROM conversations WHERE id = ?', [id]);
 }
 
-export function listComparisons() {
-  return all('SELECT * FROM comparisons ORDER BY created_at DESC').map((row) => ({
+/* ---------- 对比（按用户隔离） ---------- */
+
+export function listComparisons(userId) {
+  return all('SELECT * FROM comparisons WHERE user_id = ? ORDER BY created_at DESC', [userId]).map((row) => ({
     id: row.id,
     products: getProductsByIds(JSON.parse(row.product_ids || '[]')),
     conclusion: row.conclusion || '',
@@ -265,22 +383,24 @@ export function listComparisons() {
   }));
 }
 
-export function addComparison(productIds, conclusion) {
+export function addComparison(userId, productIds, conclusion) {
   run(
-    'INSERT INTO comparisons (product_ids, conclusion, created_at) VALUES (?, ?, ?)',
-    [JSON.stringify(productIds), conclusion, Date.now()],
+    'INSERT INTO comparisons (user_id, product_ids, conclusion, created_at) VALUES (?, ?, ?, ?)',
+    [userId, JSON.stringify(productIds), conclusion, Date.now()],
   );
   return get('SELECT last_insert_rowid() AS id').id;
 }
 
-export function deleteComparison(id) {
-  return run('DELETE FROM comparisons WHERE id = ?', [id]);
+export function deleteComparison(userId, id) {
+  return run('DELETE FROM comparisons WHERE user_id = ? AND id = ?', [userId, id]);
 }
 
-export function addFeedback({ conversationId, productId, link, type }) {
+/* ---------- 反馈与统计 ---------- */
+
+export function addFeedback({ userId, conversationId, productId, link, type }) {
   run(
-    'INSERT INTO feedback (conversation_id, product_id, link, type, created_at) VALUES (?, ?, ?, ?, ?)',
-    [conversationId || '', productId || '', link || '', type, Date.now()],
+    'INSERT INTO feedback (user_id, conversation_id, product_id, link, type, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [userId || '', conversationId || '', productId || '', link || '', type, Date.now()],
   );
   if (!link) return { count: 0, invalidated: false };
   const { n } = get('SELECT COUNT(*) AS n FROM feedback WHERE link = ? AND type = ?', [link, 'link_broken']);
@@ -298,6 +418,7 @@ export function stats() {
   const one = (sql) => get(sql).n;
   return {
     products: one('SELECT COUNT(*) AS n FROM products'),
+    users: one('SELECT COUNT(*) AS n FROM users'),
     conversations: one('SELECT COUNT(*) AS n FROM conversations'),
     favorites: one('SELECT COUNT(*) AS n FROM favorites'),
     comparisons: one('SELECT COUNT(*) AS n FROM comparisons'),
